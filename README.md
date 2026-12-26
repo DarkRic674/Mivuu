@@ -21,23 +21,10 @@ Made by Z1qwer.
 
 You need a 3DS with Luma3DS (13.5 or newer for autostart).
 
-1. Copy the `3ds` folder from the release ZIP to your SD card.
+1. Download `Mivuu-SD.zip` from the [latest release](https://github.com/Z1qwerwe/Mivuu/releases/latest) and copy the `3ds` folder from it to your SD card.
 2. Start Mivuu from the Homebrew Launcher. The setup does the rest.
 
 Full guide: [English](README-English.txt) · [Deutsch](README.txt)
-
-## Building
-
-Needs [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the packages `3ds-dev` and `3ds-mbedtls`.
-
-```
-make    # not tried yet, the releases so far come from a custom toolchain
-```
-
-- `source/` the launcher
-- `plugin/` the small Luma plugin for the HOME Button (`python3 plugin/build.py` writes `romfs/home.3gx`)
-- `assets/` graphics and the script that draws them
-- `tests/` small tests that run on a PC, the command is in the first line of each file
 
 ## Credits
 
