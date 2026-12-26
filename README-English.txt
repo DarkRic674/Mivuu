@@ -1,4 +1,4 @@
-MIVUU - Version 2
+MIVUU - Version 3
 Launcher for Old and New 3DS with Luma3DS            (Deutsch: README.txt)
 
 INSTALLING
@@ -55,6 +55,8 @@ X > Settings > "Autostart and HOME Button" > Turn on, then restart the 3DS.
 - HOME stays normal in games with their own Luma plugin (cheats), in DS games, and on the Old 3DS in big games that make
   the 3DS restart (for example Smash Bros.).
 - In Mivuu itself HOME leads to the normal HOME Menu.
+- Game Notes, the browser and the other original apps open through the HOME Menu: Mivuu takes you there and tells you what
+  to tap.
 What Mivuu changes for this: it backs up your boot.3dsx as 3ds/Mivuu/boot-original.3dsx, puts itself in place as
 boot.3dsx and changes autoboot_mode and plugin_loader_enabled in luma/config.ini.
 "Turn off" undoes everything. The Homebrew Launcher can be reached with START.

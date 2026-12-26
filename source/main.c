@@ -2171,10 +2171,16 @@ static void blankScreen(bool name)
 static void loadingScreen(void) { blankScreen(true); } // nur beim allerersten Start, oder wenn viele Spiele dazugekommen sind
 
 // ---------------------------------------------------------------- Eingabe
-static void launchApplet(NS_APPID id)
+static int homeIn;                 // so viele Bilder bis zum Sprung ins HOME-Menue, 0: keiner
+static void launchApplet(NS_APPID id) // ueber das HOME-Menue: direkt gestartet haben die Spielnotizen den 3DS abstuerzen lassen
 {
-	aptLaunchSystemApplet(id, NULL, 0, 0);
-	hoverTime = 0;
+	char msg[160];
+	if (!homeMenuUp()) { say(T("Geht nur, wenn das HOME-Menü läuft")); return; }
+	for (int i = gameCount; i < PICTURE0; i++) if (items[i].applet == id) {
+		snprintf(msg, sizeof msg, T("Im HOME-Menü antippen: %s"), items[i].name);
+		say(msg);
+		homeIn = 90;
+	}
 }
 
 static void startAuto(void)
@@ -3561,7 +3567,9 @@ int main(int argc, char **argv)
 	else if (homeOutdated(self)) say(T("Update kommt beim nächsten Spielstart"));
 	else if (!toastTime) tellServer();
 	while (aptMainLoop()) {
-		if (launchItem < 0) {
+		if (homeIn) {
+			if (!--homeIn) { aptJumpToHomeMenu(); toastTime = 0; }
+		} else if (launchItem < 0) {
 			input();
 			if (leave) break;
 		} else if (++launchTime > LAUNCH_FRAMES) {
