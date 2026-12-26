@@ -1,0 +1,8 @@
+build/
+*.3dsx
+*.elf
+*.smdh
+*.zip
+# never commit personal keys or sign-ins
+steamgriddb-key.txt
+discord*.txt
