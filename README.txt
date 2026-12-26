@@ -1,4 +1,4 @@
-MIVUU - Version 33
+MIVUU - Version 2
 Launcher für Old und New 3DS mit Luma3DS            (English: README-English.txt)
 
 INSTALLIEREN
