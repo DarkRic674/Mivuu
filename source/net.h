@@ -18,6 +18,7 @@ bool netReady(void);                   // Netzwerkdienst starten, false: kein WL
 void netClose(void);
 void netNote(const char *fmt, ...);     // Zeile ins Protokoll
 extern volatile bool netAbort;         // beim Beenden setzen, bricht Wartezeiten ab
+extern char netMoved[2048];             // Ziel der letzten Weiterleitung oder leer
 extern volatile bool netHeavy;         // rechnet gerade am TLS-Handshake, braucht viel CPU
 extern const char *volatile netStage;  // was gerade passiert, fuer die Anzeige
 extern const char *netLog;             // Protokoll der letzten Verbindungen (ohne API-Key)

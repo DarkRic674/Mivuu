@@ -16,6 +16,12 @@ Kachel halten und ziehen   verschieben, auf einem Ordner loslassen = hineinlegen
 B                          Ordner verlassen   START                     Schnellmenü
 SELECT                     Spiel suchen
 
+UPDATES
+Beim Start schaut Mivuu auf GitHub nach und zeigt oben kurz an, wenn es eine neue Version gibt. Zum Holen: X > Einstellungen,
+dort steht sie ganz oben, dann "Jetzt aktualisieren". Mivuu lädt sie, prüft die Datei und startet danach neu (mit Autostart
+der ganze 3DS). Cover, Ordner und Einstellungen bleiben. Ohne deine Zustimmung wird nichts geladen.
+Welche Version du hast, steht ganz unten in den Einstellungen. Klappt es nicht, geht der Weg von Hand weiter.
+
 SPRACHE
 Deutsch oder Englisch: ganz am Anfang der Einrichtung oder später unter X > Einstellungen > "Sprache". Spielnamen kommen
 weiter in der Sprache, die in den Systemeinstellungen vom 3DS steht.
@@ -44,7 +50,7 @@ sich statt des Spiels wieder Mivuu. Luma updaten (am PC):
 Danach in Mivuu:
 X > Einstellungen > "Autostart und HOME-Taste" > Einschalten, dann den 3DS neu starten.
 - Mivuu startet beim Einschalten von selbst.
-- Bei einem Update reicht es, den Ordner zu ersetzen. Beim nächsten Spielstart tauscht Mivuu die boot.3dsx selbst aus.
+- Bei einem Update von Hand reicht es, den Ordner zu ersetzen. Beim nächsten Spielstart tauscht Mivuu die boot.3dsx selbst aus.
 - Kommt Mivuu zweimal hintereinander nicht hoch, schaltet es den Autostart von allein ab.
 - HOME im Spiel startet den 3DS neu und führt so zurück zu Mivuu. NICHT GESPEICHERTES GEHT VERLOREN,
   also vorher im Spiel speichern. Nie HOME drücken, während das Spiel speichert!

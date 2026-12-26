@@ -16,6 +16,7 @@ Made by Z1qwer.
 - Your real Mii, playtime, year in review, achievements
 - Discord channels with your own account, through Discord's official sign-in
 - Light and dark mode, themes, English and German
+- Tells you about new versions and installs them from GitHub when you say so
 
 ## Installing
 

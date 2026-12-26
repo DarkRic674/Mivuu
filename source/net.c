@@ -26,6 +26,7 @@
 volatile bool netAbort, netHeavy;
 const char *volatile netStage = "";
 const char *netLog;
+char netMoved[2048];
 static bool ready;
 static mbedtls_ssl_config conf;
 static mbedtls_x509_crt roots;
@@ -266,7 +267,7 @@ static u8 *request(int c, const char *method, const char *host, const char *path
 {
 	static char head[6000];
 	static Reader r;
-	char line[512];
+	static char line[2100]; // die Weiterleitungen von GitHub sind lang
 	int n = snprintf(head, sizeof head, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n", method, path, host,
 		strstr(host, "discord") ? "DiscordBot (Mivuu 3DS, 6)" : "Mivuu/6 (Nintendo 3DS)");
 	if (auth && n < (int)sizeof head) n += snprintf(head + n, sizeof head - n, "Authorization: %s\r\n", auth);
@@ -284,11 +285,13 @@ static u8 *request(int c, const char *method, const char *host, const char *path
 	r.ssl = &con[c].ssl;
 	long size = -1;
 	bool chunked = false, keep = true, ok = false;
+	netMoved[0] = 0;
 	if (!readLine(&r, line, sizeof line) || sscanf(line, "HTTP/1.%*d %d", status) != 1) return NULL;
 	while (readLine(&r, line, sizeof line) && line[0]) {
 		if (!strncasecmp(line, "Content-Length:", 15)) size = strtol(line + 15, NULL, 10);
 		if (!strncasecmp(line, "Transfer-Encoding:", 18) && strstr(line, "chunked")) chunked = true;
 		if (!strncasecmp(line, "Connection:", 11) && strstr(line, "close")) keep = false;
+		if (!strncasecmp(line, "Location:", 9)) snprintf(netMoved, sizeof netMoved, "%s", line + 9 + strspn(line + 9, " "));
 	}
 	if (*status == 206) *status = 200;
 	if (partMax && size > (long)partMax) { size = partMax; keep = false; } // Server kennt Range nicht: nach dem Anfang auflegen

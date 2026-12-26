@@ -16,6 +16,12 @@ Hold and drag a tile       move it, drop it on a folder to put it inside
 B                          leave a folder     START                     quick menu
 SELECT                     search for a game
 
+UPDATES
+At startup Mivuu checks GitHub and briefly shows at the top when there is a new version. To get it: X > Settings, it is the
+first entry, then "Update now". Mivuu downloads it, checks the file and restarts (with autostart the whole 3DS). Covers,
+folders and settings stay. Nothing is downloaded without your OK.
+Your version is shown at the very bottom of the settings. If it does not work, you can still update by hand.
+
 LANGUAGE
 German or English: at the very start of the setup, or later in X > Settings > "Language". Game names keep the language
 set in the System Settings of your 3DS.
@@ -44,7 +50,7 @@ instead of the game. Updating Luma (on a PC):
 Then in Mivuu:
 X > Settings > "Autostart and HOME Button" > Turn on, then restart the 3DS.
 - Mivuu starts by itself when you turn on the 3DS.
-- To update, just replace the folder. Mivuu replaces boot.3dsx itself with the next game launch.
+- To update by hand, just replace the folder. Mivuu replaces boot.3dsx itself with the next game launch.
 - If Mivuu fails to start twice in a row, it turns autostart off by itself.
 - HOME in a game restarts the 3DS and so leads back to Mivuu. ANYTHING NOT SAVED IS LOST, so save in the game first.
   Never press HOME while the game is saving!

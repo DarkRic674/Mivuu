@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define VERSION 34 // interne Nummer, muss mit jedem Update steigen. Oeffentlich ist das Version 3
+#define VERSION 35 // interne Nummer, muss mit jedem Update steigen. Oeffentlich ist das Version 3
 
 bool iniGet(const char *ini, const char *key, char *out, size_t cap);
 bool iniSet(char *ini, size_t cap, const char *key, const char *value); // false: Schluessel fehlt oder kein Platz
@@ -14,6 +14,7 @@ const char *homeDisable(void);
 void homeRefresh(const char *self);        // nach einem Update die Kopie in boot.3dsx erneuern
 bool homeOutdated(const char *self);       // laeuft als alte Kopie, die neue liegt schon im Ordner
 void homeLeave(const char *self);          // nach romfsExit: diese Kopie dann austauschen
+void homeNew(void);                        // nach einem Update aus dem Netz: Autostart nimmt sofort die neue Version
 bool homeStuck(const char *self);          // true: Autostart haengt immer wieder und ist jetzt aus, gleich beenden
 void homeStep(int step);                   // Startschritt merken, homeCode() zeigt den vom letzten Mal
 void homeStarted(void);                    // das erste Bild ist da

@@ -249,6 +249,8 @@ void homeLeave(const char *self)
 	if (homeOutdated(self) && copy(APP, BOOT)) netNote("boot.3dsx erneuert");
 }
 
+void homeNew(void) { if (homeOn() && isOurs(BOOT) && copy(APP, BOOT)) netNote("boot.3dsx erneuert"); }
+
 // Beim Autostart mitzaehlen: Kam Mivuu zweimal nicht bis zum ersten Bild, Autostart abschalten.
 bool homeStuck(const char *self)
 {

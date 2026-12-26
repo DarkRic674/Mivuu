@@ -19,6 +19,7 @@
 #include "juxt.h"
 #include "play.h"
 #include "home.h"
+#include "update.h"
 #include "net.h"
 #include "news.h"
 #include "pair.h"
@@ -232,7 +233,7 @@ static struct {
 	Pcm pcm;
 } job;
 
-typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_ANIM } NetType;
+typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
 static struct {
 	volatile int state;
 	NetType type;
@@ -252,6 +253,7 @@ static struct {
 	DcMsg msgs[DC_MSGS];
 	Friend friends[FRIENDS_MAX];
 	JuxtPost posts[JUXT_POSTS];
+	Update update;
 } net;
 static volatile Server server; // Konto, zu dem die Liste gehoert
 static char pairPin[8];
@@ -261,6 +263,8 @@ static volatile int autoDone, autoLoaded; // Fortschritt von NET_AUTO
 static volatile bool quitting, autoCancel;
 static struct { bool want; int item; ArtKind kind; bool wide; SgdbUrl url; char base[128]; volatile int percent, step; AnimError error; } anim; // Auftrag: Animation laden und umwandeln
 static LightEvent jobWake, netWake;
+#define UPDATE_DIR ROOT "/update"
+static struct { Update found; enum { U_IDLE, U_CHECK, U_NONE, U_NEW, U_LOAD, U_DONE } state; bool tell, want; volatile int percent, step; UpdateError error; int status; u64 next; } up; // found.tag leer: nichts Neues bekannt
 
 static u64 *playIds, selfId;       // selfId: der Titel, unter dem Mivuu selbst laeuft
 static int thisYear;
@@ -510,6 +514,8 @@ static void netWorker(void *arg)
 		if (net.type == NET_SEARCH) net.count = sgdbSearch(net.term, net.games, &net.status);
 		else if (net.type == NET_LIST) net.count = sgdbList(net.game, net.kind, net.animated, net.urls, &net.status);
 		else if (net.type == NET_ANIM) loadAnim();
+		else if (net.type == NET_CHECK) net.ok = updateCheck(&net.update, &net.status);
+		else if (net.type == NET_UPDATE) up.error = updateLoad(&net.update, UPDATE_DIR, &up.percent, &up.step, &net.status);
 		else if (net.type == NET_AUTO) autoLoad();
 		else if (net.type == NET_MII) net.pixels = loadMii();
 		else if (net.type == NET_FRIENDS) { server = friendsServer(); net.count = friendsLoad(net.friends, FRIENDS_FILE); }
@@ -579,7 +585,7 @@ static C2D_TextBuf textBuf, measureBuf; // measureBuf nur zum Ausmessen
 static u32 frame;
 
 typedef enum { MODE_GRID, MODE_MOVE, MODE_MENU, MODE_PICK, MODE_LIST, MODE_CHAT } Mode;
-typedef enum { PAGE_NEWS, PAGE_FRIENDS, PAGE_CHANNELS, PAGE_LOGIN, PAGE_SETTINGS, PAGE_THEMES, PAGE_FOLDERPICK, PAGE_SYMBOL, PAGE_KEYS, PAGE_PAIR, PAGE_QUICK, PAGE_SORT, PAGE_SEARCH, PAGE_YEAR, PAGE_HOME, PAGE_AWARDS,
+typedef enum { PAGE_NEWS, PAGE_FRIENDS, PAGE_CHANNELS, PAGE_LOGIN, PAGE_SETTINGS, PAGE_THEMES, PAGE_FOLDERPICK, PAGE_SYMBOL, PAGE_KEYS, PAGE_PAIR, PAGE_QUICK, PAGE_SORT, PAGE_SEARCH, PAGE_YEAR, PAGE_HOME, PAGE_AWARDS, PAGE_UPDATE,
 	PAGE_LANG, PAGE_HELLO, PAGE_LOOK, PAGE_MII, PAGE_DONE } Page;
 #define ROWS 260
 #define ROWS_SHOWN 4
@@ -1147,6 +1153,22 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 		static const char *why[] = { "Animation gespeichert!", "Das Bild ist nicht animiert oder defekt", "Das Bild ist zu groß für den 3DS", "Speichern klappt nicht, SD-Karte voll?", "Abgebrochen" };
 		say(net.status != 200 ? sgdbError(net.status) : T(why[anim.error]));
 		refresh(anim.item);
+	} else if (net.type == NET_CHECK) {
+		up.status = net.status;
+		if (net.ok) {
+			const bool newer = updateNumber(net.update.tag) > updateNumber(RELEASE);
+			if (newer) up.found = net.update; else up.found.tag[0] = 0;
+			up.state = newer ? U_NEW : U_NONE;
+			up.tell = newer && !(mode == MODE_LIST && page.id == PAGE_UPDATE);
+		} else up.state = up.found.tag[0] ? U_NEW : U_IDLE;
+		up.next = osGetTime() + (net.ok ? 6 * 3600000ULL : 600000);
+		if (mode == MODE_LIST && (page.id == PAGE_SETTINGS || page.id == PAGE_UPDATE)) fillPage();
+	} else if (net.type == NET_UPDATE) {
+		up.status = net.status;
+		up.state = up.error ? U_NEW : U_DONE;
+		if (!up.error) up.next = osGetTime() + 1500; // kurz "Fertig" zeigen, dann neu starten
+		else if (netAbort && !quitting) { netAbort = false; up.error = UP_OK; } // selbst abgebrochen
+		if (mode == MODE_LIST && page.id == PAGE_UPDATE) fillPage();
 	} else if (net.type == NET_MII) {
 		if (net.pixels) {
 			miiReady = true;
@@ -1247,6 +1269,12 @@ static void nextNet(void)
 	if (net.state != IDLE || launchItem >= 0) return;
 	u64 now = osGetTime();
 	if (anim.want) { anim.want = false; startNet(NET_ANIM); return; }
+	if (up.want) { // auf der Update-Seite angetippt
+		up.want = false;
+		if (up.state == U_LOAD) net.update = up.found;
+		startNet(up.state == U_LOAD ? NET_UPDATE : NET_CHECK);
+		return;
+	}
 	if (mode == MODE_CHAT) {
 		net.index = dcFind(cfg.channel);
 		if (net.index < 0) { chat.sending = false; return; }
@@ -1271,6 +1299,7 @@ static void nextNet(void)
 		}
 	if (mode != MODE_PICK) {
 		if (!miiReady && frame > 90 && now >= miiNext) { startNet(NET_MII); return; }
+		if (!setup && frame > 150 && now >= up.next && up.state < U_LOAD) { startNet(NET_CHECK); return; }
 		if (!setup && hasCell(CELL_JUXT, -1)) {
 			if (now >= juxt.next && (!juxt.n || juxt.cur == juxt.n - 1)) { startNet(NET_JUXT); return; }
 			for (int k = 0; k < 2 && juxt.n; k++) { // das Mii dieses und des naechsten Posts
@@ -2403,6 +2432,7 @@ static void fillPage(void)
 		row(page.message ? T("Nochmal versuchen") : T("Abbrechen"), page.message, 0);
 		break;
 	case PAGE_SETTINGS:
+		if (up.found.tag[0]) { snprintf(a, sizeof a, T("Mivuu %s ist da!"), up.found.tag); row(a, T("Antippen zum Aktualisieren"), 11); }
 		row(cfg.dark ? T("Dark Mode ist an") : T("Light Mode ist an"), T("Antippen zum Umschalten"), 0);
 		row(T("Sprache"), english ? "English" : "Deutsch", 10);
 		row("Theme", cfg.theme == THEME_OWN ? T("Eigenes Bild") : T(themes[cfg.theme].name), 1);
@@ -2415,6 +2445,12 @@ static void fillPage(void)
 		{ static const char *track[] = { "Modul fehlt, siehe README", "Antippen zum Einschalten", "Aus, antippen zum Einschalten", "Läuft noch nicht, 3DS neu starten", "An" };
 		row(T("Erfolge in Spielen"), T(track[trackState()]), 9); }
 		row(T("Einrichtung nochmal starten"), NULL, 7);
+		if (!up.found.tag[0]) row("Mivuu " RELEASE, up.state == U_NONE ? T("Neueste Version") : T("Nach Updates suchen"), 11);
+		break;
+	case PAGE_UPDATE:
+		if (up.state == U_LOAD) row(T("Abbrechen"), NULL, 3);
+		else if (up.state == U_NEW) { row(T("Jetzt aktualisieren"), T("Danach startet Mivuu neu"), 1); row(T("Später"), NULL, 0); }
+		else if (up.state != U_DONE && up.state != U_CHECK) row(T("Nach Updates suchen"), NULL, 2);
 		break;
 	case PAGE_AWARDS:
 		for (int i = 0; i < awards.count; i++) {
@@ -2585,9 +2621,17 @@ static void pageBack(void)
 	if (setup) { if (setup > 1) setupShow(setup - 1); return; }
 	if (page.id == PAGE_THEMES || page.id == PAGE_KEYS || page.id == PAGE_CHANNELS || page.id == PAGE_LOGIN || page.id == PAGE_HOME) { openPage(PAGE_SETTINGS); return; }
 	if (page.id == PAGE_YEAR) { openPage(PAGE_QUICK); return; }
+	if (page.id == PAGE_UPDATE) { 
+		if (up.state == U_LOAD && up.want) { up.want = false; up.state = U_NEW; fillPage(); } // wartet noch auf das Netz
+		else if (up.state == U_LOAD) netAbort = true;
+		else if (up.state != U_DONE) openPage(PAGE_SETTINGS);
+		return;
+	}
 	mode = MODE_GRID;
 	hoverTime = 0;
 }
+
+static void checkNow(void) { up.state = U_CHECK; up.want = true; fillPage(); }
 
 static void pickMii(void)
 {
@@ -2683,6 +2727,7 @@ static void pageKey(char key)
 			else openPageArg(dcHasApp() ? PAGE_LOGIN : PAGE_KEYS, dcHasApp() ? 0 : 1);
 		}
 		if (arg == 7) setupShow(1);
+		if (arg == 11) { openPage(PAGE_UPDATE); toastTime = 0; if (up.state == U_IDLE) checkNow(); }
 		if (arg == 10) { setLang(!english); fillPage(); }
 		if (arg == 8) openPage(PAGE_HOME);
 		if (arg == 9) {
@@ -2691,6 +2736,12 @@ static void pageKey(char key)
 			else if (s == TRACK_ON) say(T("Mehr dazu in der App 3DS Achievements"));
 			else { const char *why = trackAllow(); say(why ? why : T("An ab dem nächsten Neustart")); fillPage(); }
 		}
+		break;
+	case PAGE_UPDATE:
+		if (key != 'A' || !r) break;
+		if (arg == 0 || arg == 3) pageBack();
+		if (arg == 1) { up.state = U_LOAD; up.want = true; up.error = UP_OK; up.percent = up.step = 0; fillPage(); }
+		if (arg == 2) checkNow();
 		break;
 	case PAGE_QUICK:
 		if (key != 'A') break;
@@ -2801,7 +2852,7 @@ static const char *pageTitle(void)
 	if (page.id == PAGE_AWARDS) return items[page.arg].name;
 	static const char *names[] = { [PAGE_NEWS] = "Mitteilungen", [PAGE_FRIENDS] = "Freunde", [PAGE_CHANNELS] = "Discord-Kanäle", [PAGE_LOGIN] = "Anmelden",
 		[PAGE_SETTINGS] = "Einstellungen", [PAGE_THEMES] = "Themes", [PAGE_FOLDERPICK] = "In welchen Ordner?", [PAGE_SYMBOL] = "Symbol wählen", [PAGE_KEYS] = "Verbinden",
-		[PAGE_PAIR] = "Warte auf Eingabe", [PAGE_QUICK] = "Schnellmenü", [PAGE_SORT] = "Sortieren und suchen", [PAGE_SEARCH] = "Suche", [PAGE_YEAR] = "Jahresrückblick", [PAGE_HOME] = "Autostart", [PAGE_AWARDS] = "Erfolge", [PAGE_LANG] = "Sprache", [PAGE_HELLO] = "Willkommen", [PAGE_LOOK] = "Aussehen", [PAGE_MII] = "Dein Mii", [PAGE_DONE] = "Fertig" };
+		[PAGE_PAIR] = "Warte auf Eingabe", [PAGE_QUICK] = "Schnellmenü", [PAGE_SORT] = "Sortieren und suchen", [PAGE_SEARCH] = "Suche", [PAGE_YEAR] = "Jahresrückblick", [PAGE_HOME] = "Autostart", [PAGE_AWARDS] = "Erfolge", [PAGE_UPDATE] = "Update", [PAGE_LANG] = "Sprache", [PAGE_HELLO] = "Willkommen", [PAGE_LOOK] = "Aussehen", [PAGE_MII] = "Dein Mii", [PAGE_DONE] = "Fertig" };
 	return page.id == PAGE_FRIENDS && server ? T(server == SERVER_PRETENDO ? "Pretendo-Freunde" : "Nintendo-Freunde") : T(names[page.id]);
 }
 
@@ -2872,6 +2923,8 @@ static void drawAwardTop(void)
 	wrapWords(w->text, 262, NORMAL, awardText, 0);
 }
 
+static const char *updateWhy(void) { return up.status < 0 ? sgdbError(up.status) : T("GitHub antwortet gerade nicht"); }
+
 static void drawPageTop(void)
 {
 	if (page.id == PAGE_YEAR) { drawYearTop(); return; }
@@ -2903,6 +2956,27 @@ static void drawPageTop(void)
 		l[2] = T("Vorher im Spiel speichern!");
 		if (homeCode()) { static char code[48]; snprintf(code, sizeof code, T("Letzter HOME-Code: %s"), homeCode()); l[0] = code; }
 		break;
+	case PAGE_UPDATE: {
+		static const char *why[] = { [UP_BROKEN] = "Die Datei kam beschädigt an", [UP_CARD] = "Speichern klappt nicht, SD-Karte voll?", [UP_MEMORY] = "Nicht genug Speicher, 3DS neu starten" };
+		static char big[60], small[60];
+		head = "Mivuu " RELEASE;
+		if (up.state == U_LOAD) {
+			snprintf(big, sizeof big, "%d %%", up.step ? 100 : up.percent);
+			head = big;
+			l[0] = up.step ? T("Wird geprüft und ausgepackt ...") : T("Wird geladen ...");
+			l[1] = T("Bitte nicht ausschalten");
+			C2D_DrawRectSolid(80, 186, 0, 240, 6, cfg.dark ? C2D_Color32(60, 60, 78, 255) : C2D_Color32(222, 221, 236, 255));
+			C2D_DrawRectangle(80, 186, 0, 2.4f * (up.step ? 100 : up.percent), 6, C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255), C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255));
+		} else if (up.state == U_DONE) { head = T("Fertig!"); l[0] = homeOn() ? T("Der 3DS startet jetzt neu.") : T("Mivuu startet jetzt neu."); }
+		else if (up.state == U_NEW) {
+			snprintf(big, sizeof big, T("Mivuu %s ist da!"), up.found.tag);
+			snprintf(small, sizeof small, T("Du hast Mivuu %s. Größe: %.1f MB"), RELEASE, up.found.size / 1048576.0);
+			head = big;
+			l[0] = up.error == UP_NET ? updateWhy() : up.error ? T(why[up.error]) : small;
+			l[1] = T("Cover, Ordner und Einstellungen bleiben.");
+		} else if (up.state == U_CHECK) l[0] = T("Suche nach Updates ...");
+		else l[0] = up.state == U_NONE ? T("Du hast die neueste Version.") : up.status && up.status != 200 ? updateWhy() : "";
+		break; }
 	case PAGE_THEMES: l[0] = T("Farben oder ein Bild zu einem Spiel"); break;
 	case PAGE_MII: l[0] = T("Das Bild kommt von Pretendo oder Nintendo."); break;
 	case PAGE_DONE: head = T("Alles bereit!"); l[0] = T("L: Discord-Chat     R: Freunde"); l[1] = T("X: Anpassen     START: Schnellmenü"); l[2] = T("Kachel halten: verschieben"); break;
@@ -2958,12 +3032,12 @@ static void drawPage(void)
 		float h = 140.0f * ROWS_SHOWN / page.n;
 		C2D_DrawRectSolid(309, 42 + (140 - h) * page.first / (page.n - ROWS_SHOWN), 0, 3, h, C2D_Color32(160, 150, 220, 200));
 	}
-	if (!page.n) {
+	if (!page.n && page.id != PAGE_UPDATE) {
 		const char *m = page.message ? page.message : page.id == PAGE_NEWS ? T("Noch nichts los") : page.id == PAGE_FRIENDS ? T("Noch keine Freunde") : page.id == PAGE_YEAR ? T("In diesem Jahr war nichts") : T("Nichts gefunden");
 		text(m, 160, 104, NORMAL, 280, 1, SOFT);
 		if (net.state == BUSY && page.message) text(netStage, 160, 124, SMALL, 280, 1, SOFT);
 	}
-	if (page.id != PAGE_AWARDS) footer('A', T(hints[page.id].a ? hints[page.id].a : "Auswählen"), 16);
+	if (page.id != PAGE_AWARDS && (page.n || page.id != PAGE_UPDATE)) footer('A', T(hints[page.id].a ? hints[page.id].a : "Auswählen"), 16);
 	if (hints[page.id].y) footer('Y', T(hints[page.id].y), 122);
 	if (hints[page.id].x) footer('X', T(hints[page.id].x), 228);
 }
@@ -3470,6 +3544,7 @@ int main(int argc, char **argv)
 	const u64 began = osGetTime();
 	osSetSpeedupEnable(true); // New 3DS: volle Taktrate
 	gfxInitDefault();
+	if (updateApply(UPDATE_DIR, ROOT) && self && !strcmp(self, ROOT "/Mivuu.3dsx")) { gfxExit(); hbStart(self); return 0; } // ein abgebrochenes Update zu Ende bringen, der laufende Code ist noch der alte
 	homeStep(1);
 	if (homeStuck(self)) { gfxExit(); return 0; } // weiter ins normale HOME-Menue
 	romfsInit();
@@ -3567,6 +3642,14 @@ int main(int argc, char **argv)
 	else if (homeOutdated(self)) say(T("Update kommt beim nächsten Spielstart"));
 	else if (!toastTime) tellServer();
 	while (aptMainLoop()) {
+		if (up.state == U_DONE && osGetTime() >= up.next) break;
+		if (up.tell && !toastTime && !setup && mode == MODE_GRID && launchItem < 0) {
+			char msg[100];
+			snprintf(msg, sizeof msg, T("Mivuu %s ist da: X > Einstellungen"), up.found.tag);
+			say(msg);
+			toastTime = 420;
+			up.tell = false;
+		}
 		if (homeIn) {
 			if (!--homeIn) { aptJumpToHomeMenu(); toastTime = 0; }
 		} else if (launchItem < 0) {
@@ -3646,6 +3729,11 @@ int main(int argc, char **argv)
 	amExit();
 	romfsExit();
 	gfxExit();
+	if (updateApply(UPDATE_DIR, ROOT)) { // erst jetzt ist die eigene Datei zu
+		homeNew();
+		if (up.state == U_DONE && homeOn()) { APT_HardwareResetAsync(); for (int i = 0; i < 100 && aptMainLoop(); i++) svcSleepThread(100000000LL); } // beim Autostart kommt Mivuu nur ueber den Neustart sauber wieder
+		else if (up.state == U_DONE) runNext = ROOT "/Mivuu.3dsx";
+	}
 	homeLeave(self);
 	if (runNext) hbStart(runNext);
 	return 0;
