@@ -123,6 +123,7 @@ static const struct { const char *de, *en; } words[] = { // nach dem deutschen T
 	{ "Eigene News", "Your news" },
 	{ "Eigenes Bild", "Your own image" },
 	{ "Eigenes Bild (avatar.png)", "Your own image (avatar.png)" },
+	{ "Einen Moment noch ...", "One moment ..." },
 	{ "Eingeschaltet!", "Turned on!" },
 	{ "Einmal nötig: eine App bei Discord anlegen.", "Needed once: create an app on Discord." },
 	{ "Einrichtung nochmal starten", "Run setup again" },

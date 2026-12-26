@@ -192,12 +192,12 @@ static void loadLayout(void)
 		} else for (int k = CELL_RESUME; k <= CELL_CARD; k++) if (!strcmp(line, widgetInfo[k].key) && !hasCell(k, -1)) addCell(cellCount, k, -1);
 	}
 	if (f) fclose(f);
-	if (!cfg.card && !hasCell(CELL_CARD, -1)) { // einmal von selbst dazulegen, vor das erste Spiel. Danach darf man es entfernen.
+	if ((!cfg.card || !known) && !hasCell(CELL_CARD, -1)) { // einmal von selbst dazulegen, vor das erste Spiel. Danach darf man es entfernen.
 		int at = 0;
 		while (at < cellCount && cells[at].kind != CELL_TITLE && cells[at].kind != CELL_FOLDER) at++;
 		addCell(at, CELL_CARD, -1);
 		cfg.card = 1;
-		if (known) { saveSettings(); saveLayout(); }
+		if (known) { saveSettings(); saveLayout(); } // beim ersten Start erst nach der Einrichtung, sonst gilt sie als erledigt
 	}
 	for (int i = 0; i < gameCount; i++) {
 		if (hasCell(CELL_TITLE, i)) continue;
@@ -208,6 +208,7 @@ static void loadLayout(void)
 			newsAdd(msg);
 		}
 	}
+	if (!known) saveLayout(); // auch beim ersten Start: ohne Datei fehlte die Spielkarte beim naechsten Mal
 	layout(true);
 }
 
@@ -805,7 +806,7 @@ static bool hasAwards(int item) { const int i = listIndex(item); return awardCou
 static void refresh(int item);
 static char lastDir[64];           // zuletzt gespielt
 static int cardTries, cardWait;
-static bool cardRead;              // die eingesteckte Karte ist gelesen oder nicht lesbar
+static bool cardRead;              // die eingesteckte Karte ist gelesen
 
 static void findResume(void)
 {
@@ -817,6 +818,7 @@ static void findResume(void)
 static void cardSet(const Item *it) // NULL: leer; nur aufrufen, wenn kein Auftrag laeuft
 {
 	free(items[CARD_ITEM].icon);
+	playItem = -1; // sonst laeuft die Animation der alten Karte weiter
 	if (it) items[CARD_ITEM] = *it; else cardEmpty(&items[CARD_ITEM]);
 	if (playIds) playIds[gameCount] = items[CARD_ITEM].id;
 	refresh(CARD_ITEM);
@@ -831,7 +833,7 @@ static bool cardTick(void) // true: ein Auftrag laeuft
 {
 	if (frame % 20 || mode == MODE_PICK || mode == MODE_MENU || launchItem >= 0 || anim.want || (net.state != IDLE && (net.type == NET_AUTO || net.type == NET_ANIM))) return false;
 	if (!cardInserted()) {
-		if (cardIn || cardRead) { cardSet(NULL); audioTick(false); }
+		if (cardIn || cardTries) { cardSet(NULL); audioTick(false); }
 		cardRead = false;
 		cardTries = cardWait = 0;
 		return false;
@@ -1355,12 +1357,12 @@ static void finishJob(void) // laeuft nach C3D_FrameBegin, die GPU ist dann fert
 		awardCount = job.pixels;
 		job.pixels = NULL;
 	} else if (job.type == JOB_CARD) {
-		cardRead = job.custom || ++cardTries == 4;
-		cardWait = 2;
+		cardRead = job.custom;
+		cardWait = ++cardTries < 4 ? 2 : 9; // schlechter Kontakt: alle 3 Sekunden weiter versuchen
 		if (job.custom) { cardSet(&job.card); audioTick(true); }
 		else {
 			free(job.card.icon);
-			if (cardRead) {
+			if (cardTries == 4) {
 				strcpy(items[CARD_ITEM].name, T("Karte nicht lesbar"));
 				strcpy(items[CARD_ITEM].publisher, T("Nimm sie heraus und steck sie neu ein"));
 			}
@@ -1430,7 +1432,7 @@ static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound,
 		}
 	}
 	for (int i = gameCount; i < PICTURE0; i++) if (wantTile(i)) return;
-	if (!startAsked) { startAsked = true; startJob(JOB_START, 0); return; }
+	if (!startAsked) { startAsked = true; playKnown = false; startJob(JOB_START, 0); return; } // solange darf niemand den Verlauf lesen
 	if (!foldersAsked) { foldersAsked = true; startJob(JOB_FOLDERS, 0); }
 }
 
@@ -2693,7 +2695,7 @@ static void pageKey(char key)
 			if (R_SUCCEEDED(r)) { r = NWMEXT_ControlWirelessEnabled(on); nwmExtExit(); }
 			say(R_FAILED(r) ? T("WLAN lässt sich hier nicht umschalten") : on ? T("WLAN wird eingeschaltet") : T("WLAN wird ausgeschaltet"));
 		}
-		if (arg == 3) { if (playKnown) openPageArg(PAGE_YEAR, thisYear); else say(T("Der 3DS gibt den Spielverlauf nicht her")); }
+		if (arg == 3) { if (playKnown) openPageArg(PAGE_YEAR, thisYear); else say(job.state != IDLE && job.type == JOB_START ? T("Einen Moment noch ...") : T("Der 3DS gibt den Spielverlauf nicht her")); }
 		if (arg == 4) openPage(PAGE_SORT);
 		if (arg == 5) { runNext = hbMenuPath(); leave = true; }
 		if (arg == 6) leave = true;

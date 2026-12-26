@@ -17,6 +17,7 @@ u8 *exefsRead(const Item *it, const char *section, u32 maxSize, u32 *size)
 	struct { u32 zero[2], type; char name[8]; } file = { { 0, 0 }, 2, "" };
 	memcpy(file.name, section, strlen(section)); // immer kuerzer als 8 Zeichen
 	Handle h;
+	if (!it->id) return NULL; // DS-Karten haben keine Title-ID und keinen solchen Bereich
 	if (R_FAILED(FSUSER_OpenFileDirectly(&h, ARCHIVE_SAVEDATA_AND_CONTENT, (FS_Path){ PATH_BINARY, sizeof arch, arch },
 		(FS_Path){ PATH_BINARY, sizeof file, &file }, FS_OPEN_READ, 0))) return NULL;
 	u64 len = 0;
