@@ -20,26 +20,24 @@ int friendsLoad(Friend *out, const char *file)
 	memset(out, 0, sizeof *out * FRIENDS_MAX);
 	if (R_SUCCEEDED(frdInit(false))) {
 		static FriendKey keys[100];
-		static FriendMii miis[100];
-		static MiiScreenName names[100];
+		static FriendInfo info[100]; // Name und Mii. Nicht FRD_GetMiiScreenName: libctru meldet dort den zweiten Antwortpuffer nicht an, der Kernel stuerzt ab
 		static FriendPresence presence[100];
 		static FriendPlayingGame games[100];
-		u8 sets[100];
 		u32 count = 0;
 		if (R_FAILED(FRD_GetFriendKeyList(keys, &count, 0, 100)) || count > 100) count = 0;
-		bool haveMii = count && R_SUCCEEDED(FRD_GetFriendMii(miis, keys, count));
-		bool haveName = count && R_SUCCEEDED(FRD_GetMiiScreenName(names, count * MII_NAME_LEN, sets, sizeof sets, keys, count, false, false));
-		bool havePresence = count && R_SUCCEEDED(FRD_GetFriendPresence(presence, keys, count));
+		bool haveInfo = count && R_SUCCEEDED(FRD_GetFriendInfo(info, keys, count, false, false));
+		bool havePresence = count > 0;
+		for (u32 at = 0; at < count && havePresence; at += 20) havePresence = R_SUCCEEDED(FRD_GetFriendPresence(presence + at, keys + at, count - at < 20 ? count - at : 20));
 		bool haveGame = count && R_SUCCEEDED(FRD_GetFriendPlayingGame(games, keys, count));
 		for (u32 i = 0; i < count; i++) {
 			if (!keys[i].principalId) continue;
 			Friend *f = &out[n++];
-			u16 name[MII_NAME_LEN] = { 0 };
-			if (haveName) memcpy(name, names[i], sizeof name - 2);
+			u16 name[MII_NAME_LEN + 1] = { 0 };
+			if (haveInfo) memcpy(name, info[i].screenName, sizeof info[i].screenName);
 			ssize_t len = utf16_to_utf8((u8 *)f->name, name, sizeof f->name - 1);
 			f->name[len > 0 ? len : 0] = 0;
 			if (!f->name[0]) strcpy(f->name, T("Freund"));
-			if (haveMii && *(u8 *)&miis[i] == 3) { f->hasMii = true; memcpy(f->mii, &miis[i], MII_BYTES); }
+			if (haveInfo && *(u8 *)&info[i].mii == 3) { f->hasMii = true; memcpy(f->mii, &info[i].mii, MII_BYTES); }
 			f->online = havePresence && presence[i].isPresenceLoaded;
 			if (haveGame && f->online) f->game = games[i].game.titleId;
 		}

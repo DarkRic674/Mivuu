@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define VERSION 32
+#define VERSION 33
 
 bool iniGet(const char *ini, const char *key, char *out, size_t cap);
 bool iniSet(char *ini, size_t cap, const char *key, const char *value); // false: Schluessel fehlt oder kein Platz
