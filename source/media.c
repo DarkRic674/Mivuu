@@ -200,20 +200,34 @@ uint32_t *tileFromImage(ImageSrc src, bool wide)
 	return t;
 }
 
+// Icon vergroessern, wie render() mit bilinearer Mischung, aber mit ganzen Zahlen: zehnmal so schnell.
+static void enlarge(const uint16_t *icon, int size, uint32_t *out, int to)
+{
+	struct { short a, b, k; } at[TILE];
+	for (int i = 0; i < to; i++) {
+		const int c = ((2 * i + 1) * size * 128) / to - 128, n = c >> 8;
+		at[i].a = n < 0 ? 0 : n; at[i].b = n + 1 >= size ? size - 1 : n + 1; at[i].k = c & 255;
+	}
+	for (int y = 0; y < to; y++) {
+		const uint16_t *up = icon + at[y].a * size, *down = icon + at[y].b * size;
+		const int k = at[y].k;
+		for (int x = 0; x < to; x++) {
+			const int a = at[x].a, b = at[x].b, m = at[x].k, w[4] = { (256 - m) * (256 - k), m * (256 - k), (256 - m) * k, m * k };
+			const uint16_t p[4] = { up[a], up[b], down[a], down[b] };
+			uint32_t r = 0, g = 0, bl = 0;
+			for (int i = 0; i < 4; i++) { r += (p[i] >> 11) * w[i]; g += (p[i] >> 5 & 63) * w[i]; bl += (p[i] & 31) * w[i]; }
+			out[morton(x, y, to)] = (r / 31 * 255 >> 16) << 24 | (g / 63 * 255 >> 16) << 16 | (bl / 31 * 255 >> 16) << 8 | 255;
+		}
+	}
+}
+
 uint32_t *tileFromIcon(const uint16_t *icon, int size)
 {
-	uint8_t *img = malloc(size * size * 4);
-	if (!img) return NULL;
-	for (int i = 0; i < size * size; i++) {
-		uint16_t c = icon[i];
-		img[i * 4] = (c >> 11) * 255 / 31;
-		img[i * 4 + 1] = (c >> 5 & 63) * 255 / 63;
-		img[i * 4 + 2] = (c & 31) * 255 / 31;
-		img[i * 4 + 3] = 255;
-	}
-	uint32_t *t = makeTile(img, size, size, false);
-	free(img);
-	return t;
+	uint32_t *out = malloc(TILE_BYTES);
+	if (!out) return NULL;
+	enlarge(icon, size, out, TILE);
+	enlarge(icon, size, out + TILE * TILE, TILE_SMALL);
+	return out;
 }
 
 uint32_t *thumbFromMemory(const uint8_t *data, size_t len, int dw, int dh, bool fit)
@@ -304,19 +318,26 @@ uint16_t *backdropFromTile(const uint32_t *tile)
 				}
 			g[gy][gx][0] = r / n; g[gy][gx][1] = gr / n; g[gy][gx][2] = b / n;
 		}
-	for (int y = 0; y < HERO_H; y++)
+	static short ix[HERO_W], kx[HERO_W]; // laeuft nur in einem Thread
+	static const uint8_t bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+	for (int x = 0; x < HERO_W; x++) {
+		float f = (float)x * GW / HERO_W;
+		ix[x] = f; f -= ix[x];
+		kx[x] = f * f * (3 - 2 * f) * 256;
+	}
+	for (int y = 0; y < HERO_H; y++) {
+		float f = (float)y * GH / HERO_H;
+		const int iy = f;
+		f -= iy; f = f * f * (3 - 2 * f);
+		int line[GW + 1][3]; // Farbe * 2^16 / 255 * Stufen
+		for (int i = 0; i <= GW; i++)
+			for (int k = 0; k < 3; k++) line[i][k] = (g[iy][i][k] + (g[iy + 1][i][k] - g[iy][i][k]) * f) * (k == 1 ? 63 : 31) * (65536 / 255.0f);
 		for (int x = 0; x < HERO_W; x++) {
-			float fx = (float)x * GW / HERO_W, fy = (float)y * GH / HERO_H, c[3];
-			int ix = fx, iy = fy;
-			fx -= ix; fy -= iy;
-			fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-			for (int k = 0; k < 3; k++) {
-				float t = g[iy][ix][k] + (g[iy][ix + 1][k] - g[iy][ix][k]) * fx;
-				float u = g[iy + 1][ix][k] + (g[iy + 1][ix + 1][k] - g[iy + 1][ix][k]) * fx;
-				c[k] = t + (u - t) * fy;
-			}
-			out[morton(x, y, HERO_TW)] = dither565(c[0], c[1], c[2], x, y);
+			const int *a = line[ix[x]], *b = line[ix[x] + 1], k = kx[x], d = bayer[y & 3][x & 3] << 12;
+			const int R = (a[0] + ((b[0] - a[0]) >> 8) * k + d) >> 16, G = (a[1] + ((b[1] - a[1]) >> 8) * k + d) >> 16, B = (a[2] + ((b[2] - a[2]) >> 8) * k + d) >> 16;
+			out[morton(x, y, HERO_TW)] = (R > 31 ? 31 : R) << 11 | (G > 63 ? 63 : G) << 5 | (B > 31 ? 31 : B);
 		}
+	}
 	return out;
 }
 

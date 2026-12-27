@@ -4,73 +4,110 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "dr_mp3.h"
-#include "loop.h"
 
-enum { CH_MUSIC, CH_HOVER, CH_TICK };
-#define BUFS 4
-#define BUF_FRAMES 4096
+enum { CH_LEFT, CH_RIGHT, CH_HOVER, CH_TICK };
 
-// Fest eingebaut: Homescreen und Einrichtung. Laenge in Bildern ohne die Raender aus loop.h.
-static const struct { const char *name, *file; u32 length; } songs[] = { { "Mivuu Home", "romfs:/Mivuu Home.mp3", 3016440 }, { "Mivuu Hello", "romfs:/Mivuu Hello.mp3", 3024000 } };
+// Fest eingebaut: Homescreen und Einrichtung, im Format des Soundchips (DSP-ADPCM). Er dekodiert und wiederholt selbst, das
+// kostet keine Rechenzeit: MP3 in Software hat den Old 3DS ausgebremst. Kopf: Rate, Werte je Kanal, dann je Kanal 32 Byte Koeffizienten und Daten.
+static const struct { const char *name, *file; } songs[] = { { "Mivuu Home", "romfs:/Mivuu Home.dsp" }, { "Mivuu Hello", "romfs:/Mivuu Hello.dsp" } };
 
 static bool ready;
-static volatile bool quit, inSetup;
-static volatile int current = -1;  // laeuft gerade, -1: nichts
-static bool paused;
+static volatile bool quit, inSetup, paused, apply;
+static volatile bool failed;       // die Musik liess sich nicht laden
 static Thread thread;
 static LightEvent wake;
-static ndspWaveBuf musicBuf[BUFS], hoverBuf, tickBuf;
-static s16 *musicMem, *hoverMem, *tickMem;
+static LightLock linear;           // linearAlloc ist nicht fuer mehrere Threads gedacht
+static ndspWaveBuf musicBuf[2], hoverBuf, tickBuf;
+static ndspAdpcmData musicStart[2];
+static u8 *songMem;
+static s16 *hoverMem, *tickMem;
 static float musicVol = 0.7f;
+
+void audioLock(bool on) { if (on) LightLock_Lock(&linear); else LightLock_Unlock(&linear); }
 
 static void setVol(int ch, float v)
 {
-	float mix[12] = { v, v };
+	float mix[12] = { ch == CH_RIGHT ? 0 : v, ch == CH_LEFT ? 0 : v };
 	ndspChnSetMix(ch, mix);
 }
 
-static void dspFrame(void *arg) { LightEvent_Signal(&wake); }
+static void dspFrame(void *arg) // zwischen zwei Bloecken des Soundchips: so starten und halten links und rechts genau zusammen
+{
+	if (!apply) return;
+	apply = false;
+	for (int c = 0; c < 2; c++) ndspChnSetPaused(CH_LEFT + c, paused);
+}
+
+static bool songLoad(int song)
+{
+	u32 head[2];
+	FILE *f = fopen(songs[song].file, "rb");
+	if (!f) return false;
+	setvbuf(f, NULL, _IONBF, 0);
+	bool ok = fread(head, sizeof head, 1, f) == 1 && head[0] >= 8000 && head[0] <= 48000 && head[1] < 8000000;
+	const u32 bytes = ok ? (head[1] + 13) / 14 * 8 : 0;
+	u16 coef[2][16];
+	audioLock(true);
+	songMem = ok ? linearAlloc(bytes * 2) : NULL;
+	audioLock(false);
+	ok = songMem != NULL;
+	for (int c = 0; c < 2 && ok; c++) {
+		ok = fread(coef[c], sizeof coef[c], 1, f) == 1;
+		for (u32 at = 0; at < bytes && ok && !quit; at += 32 * 1024) { // in Haeppchen, damit andere auch an die SD-Karte kommen
+			const u32 n = bytes - at < 32 * 1024 ? bytes - at : 32 * 1024;
+			ok = fread(songMem + c * bytes + at, 1, n, f) == n;
+			svcSleepThread(2000000);
+		}
+	}
+	fclose(f);
+	if (!ok || quit) return false;
+	DSP_FlushDataCache(songMem, bytes * 2);
+	for (int c = 0; c < 2; c++) {
+		const int ch = CH_LEFT + c;
+		ndspWaveBuf *b = &musicBuf[c];
+		ndspChnWaveBufClear(ch);
+		ndspChnReset(ch);
+		ndspChnSetPaused(ch, true);
+		ndspChnSetInterp(ch, NDSP_INTERP_POLYPHASE);
+		ndspChnSetRate(ch, head[0]);
+		ndspChnSetFormat(ch, NDSP_FORMAT_MONO_ADPCM);
+		ndspChnSetAdpcmCoefs(ch, coef[c]);
+		setVol(ch, musicVol);
+		memset(b, 0, sizeof *b);
+		musicStart[c] = (ndspAdpcmData){ .index = songMem[c * bytes] };
+		b->data_vaddr = songMem + c * bytes;
+		b->nsamples = head[1];
+		b->looping = true;
+		b->adpcm_data = &musicStart[c];
+		ndspChnWaveBufAdd(ch, b);
+	}
+	apply = true;
+	return true;
+}
+
+static void songFree(void)
+{
+	for (int c = 0; c < 2; c++) ndspChnWaveBufClear(CH_LEFT + c);
+	svcSleepThread(20000000); // der Soundchip liest sonst noch daraus
+	audioLock(true);
+	if (songMem) linearFree(songMem);
+	audioLock(false);
+	songMem = NULL;
+}
 
 static void musicThread(void *arg)
 {
-	static Loop loop;
 	while (!quit) {
 		const int song = inSetup;
-		loop.length = songs[song].length;
-		if (!drmp3_init_file(&loop.mp3, songs[song].file, NULL)) return;
-		if (loop.mp3.channels == 2 && loopStart(&loop)) {
-			ndspChnWaveBufClear(CH_MUSIC);
-			ndspChnReset(CH_MUSIC);
-			ndspChnSetInterp(CH_MUSIC, NDSP_INTERP_LINEAR);
-			ndspChnSetRate(CH_MUSIC, loop.mp3.sampleRate);
-			ndspChnSetFormat(CH_MUSIC, NDSP_FORMAT_STEREO_PCM16);
-			setVol(CH_MUSIC, musicVol);
-			memset(musicBuf, 0, sizeof musicBuf);
-			ndspChnSetPaused(CH_MUSIC, paused);
-			current = song;
-			for (bool ok = true; ok && !quit && inSetup == song; LightEvent_Wait(&wake))
-				for (int i = 0; i < BUFS && ok; i++) {
-					ndspWaveBuf *b = &musicBuf[i];
-					if (b->status == NDSP_WBUF_QUEUED || b->status == NDSP_WBUF_PLAYING) continue;
-					s16 *mem = musicMem + i * BUF_FRAMES * 2;
-					ok = loopRead(&loop, BUF_FRAMES, mem) == BUF_FRAMES;
-					if (!ok) break;
-					DSP_FlushDataCache(mem, BUF_FRAMES * 4);
-					memset(b, 0, sizeof *b);
-					b->data_vaddr = mem;
-					b->nsamples = BUF_FRAMES;
-					ndspChnWaveBufAdd(CH_MUSIC, b);
-				}
-		}
-		current = -1;
-		drmp3_uninit(&loop.mp3);
-		while (!quit && inSetup == song) LightEvent_Wait(&wake); // nach einem Lesefehler bleibt es still
+		failed = !songLoad(song);
+		while (!quit && inSetup == song) LightEvent_Wait(&wake);
+		songFree();
 	}
 }
 
 bool audioInit(void)
 {
+	LightLock_Init(&linear);
 	if (R_FAILED(ndspInit())) return false;
 	ready = true;
 	ndspSetOutputMode(NDSP_OUTPUT_STEREO);
@@ -87,22 +124,20 @@ bool audioInit(void)
 		DSP_FlushDataCache(tickMem, n * 4);
 	}
 
-	musicMem = linearAlloc(BUFS * BUF_FRAMES * 4);
-	if (musicMem) {
-		ndspSetCallback(dspFrame, NULL);
-		s32 prio = 0x30;
-		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-		thread = threadCreate(musicThread, NULL, 64 * 1024, prio - 1, -2, false);
-	}
+	ndspSetCallback(dspFrame, NULL);
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	thread = threadCreate(musicThread, NULL, 16 * 1024, prio + 1, -2, false);
 	return true;
 }
 
 void audioUpdate(void)
 {
 	if (!ready) return;
-	float target = ndspChnIsPlaying(CH_HOVER) ? 0.22f : 0.7f;
+	const float target = ndspChnIsPlaying(CH_HOVER) ? 0.22f : 0.7f;
+	if (fabsf(target - musicVol) < 0.002f) return;
 	musicVol += (target - musicVol) * (target < musicVol ? 0.2f : 0.04f);
-	setVol(CH_MUSIC, musicVol);
+	for (int c = 0; c < 2; c++) setVol(CH_LEFT + c, musicVol);
 }
 
 static void play(int ch, ndspWaveBuf *b, s16 *mem, u32 frames, u32 rate, int channels, float vol)
@@ -123,7 +158,9 @@ void audioStopHover(void)
 {
 	if (!ready || !hoverMem) return;
 	ndspChnWaveBufClear(CH_HOVER);
+	audioLock(true);
 	linearFree(hoverMem);
+	audioLock(false);
 	hoverMem = NULL;
 }
 
@@ -131,7 +168,8 @@ void audioHover(Pcm *p)
 {
 	audioStopHover();
 	u32 bytes = p->frames * p->ch * 2;
-	if (ready && (hoverMem = linearAlloc(bytes))) {
+	if (ready) { audioLock(true); hoverMem = linearAlloc(bytes); audioLock(false); }
+	if (hoverMem) {
 		memcpy(hoverMem, p->data, bytes);
 		DSP_FlushDataCache(hoverMem, bytes);
 		play(CH_HOVER, &hoverBuf, hoverMem, p->frames, p->rate, p->ch, 0.9f);
@@ -148,12 +186,12 @@ void audioTick(bool confirm)
 void audioPause(bool on)
 {
 	paused = on;
-	if (ready) ndspChnSetPaused(CH_MUSIC, on);
+	apply = true;
 }
 
 bool audioPaused(void) { return paused; }
-const char *audioTrackName(void) { const int c = current; return c < 0 ? NULL : songs[c].name; }
-void audioSetup(bool on) { inSetup = on; }
+const char *audioTrackName(void) { return ready && !failed ? songs[inSetup].name : NULL; }
+void audioSetup(bool on) { inSetup = on; if (ready) LightEvent_Signal(&wake); }
 
 void audioExit(void)
 {

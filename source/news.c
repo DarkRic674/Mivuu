@@ -1,4 +1,5 @@
 #include "news.h"
+#include "disk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,10 +10,11 @@ static char path[128];
 
 static void save(void)
 {
-	FILE *f = fopen(path, "w");
+	DiskFile d;
+	FILE *f = diskBegin(&d);
 	if (!f) return;
 	for (int i = 0; i < newsCount; i++) fprintf(f, "%lld\t%s\n", (long long)news[i].when, news[i].text);
-	fclose(f);
+	diskEnd(&d, path);
 }
 
 // Eigene Zeilen darf man auch am PC eintragen, dann ohne Zeitangabe.

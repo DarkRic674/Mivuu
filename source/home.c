@@ -103,8 +103,10 @@ static bool readState(State *s)
 	if (f) fclose(f);
 	return ok;
 }
+static int homeKnown = -1;           // gemerkt, die Einstellungsseite fragt staendig danach
 static bool writeState(const State *s)
 {
+	homeKnown = -1;
 	FILE *f = fopen(STATE, "w");
 	if (!f) return false;
 	fprintf(f, "version=%d\nplugins=%d\nmode=%s\n", s->version, s->plugins, s->mode);
@@ -114,11 +116,12 @@ static bool writeState(const State *s)
 // An ist es nur, wenn auch Luma so eingestellt ist: nach einem Luma-Update sind dessen Einstellungen zurueckgesetzt.
 bool homeOn(void)
 {
+	if (homeKnown >= 0) return homeKnown;
 	char mode[8] = "", plugins[4] = "";
 	char *ini = exists(STATE) ? readConfig() : NULL;
 	const bool on = ini && iniGet(ini, "autoboot_mode", mode, sizeof mode) && !strcmp(mode, "3ds") && iniGet(ini, "plugin_loader_enabled", plugins, sizeof plugins) && plugins[0] == '1';
 	free(ini);
-	return on;
+	return homeKnown = on;
 }
 
 static bool isOurs(const char *path) // steht unser Name als Titel in der .3dsx?
@@ -141,9 +144,11 @@ static void setCode(u32 step, Result r) { u32 d[2] = { step, r }; FILE *f = fope
 
 // Wie weit der letzte Start kam. 9: bis zum ersten Bild, oder beim letzten Mal lief Mivuu gar nicht erst an.
 static int before = -1;
+static bool stepsOn;               // nur beim Autostart: jedes Schreiben kostet auf langsamen Karten Zeit
 void homeStep(int step)
 {
 	FILE *f;
+	if (!stepsOn) return;
 	if (before < 0) {
 		before = 9;
 		if ((f = fopen(ROOT "/start-schritt.txt", "r"))) { if (fscanf(f, "%d", &before) != 1) before = 0; fclose(f); }
@@ -229,6 +234,7 @@ const char *homeDisable(void)
 		else remove(KEPT);
 	}
 	if (!why) remove(STATE);
+	homeKnown = -1;
 	netNote("Autostart: %s", why ? why : "aus");
 	return why;
 }
@@ -256,6 +262,7 @@ bool homeStuck(const char *self)
 {
 	int n = 0;
 	if (!isBoot(self) || !homeOn()) return false;
+	stepsOn = true;
 	FILE *f = fopen(TRIES, "r");
 	if (f) { if (fscanf(f, "%d", &n) != 1) n = 0; fclose(f); }
 	if (n >= 2) { homeDisable(); remove(TRIES); return true; }
@@ -263,7 +270,7 @@ bool homeStuck(const char *self)
 	return false;
 }
 
-void homeStarted(void) { remove(TRIES); homeStep(9); }
+void homeStarted(void) { if (stepsOn) { remove(TRIES); homeStep(9); } }
 
 void homeRefresh(const char *self)
 {
@@ -364,14 +371,16 @@ static bool trackRuns(void)
 
 static bool there(const char *path) { struct stat s; return !stat(path, &s); } // auch leere Dateien
 
+static volatile int trackKnown = -1; // gemerkt, die Einstellungsseite fragt staendig danach
 TrackState trackState(void)
 {
 	char on[4] = "";
-	if (!exists("sdmc:/luma/sysmodules/" TRACK_FILE)) return TRACK_MISSING;
+	if (trackKnown >= 0) return trackKnown;
+	if (!exists("sdmc:/luma/sysmodules/" TRACK_FILE)) return trackKnown = TRACK_MISSING;
 	char *ini = readConfig();
 	const bool allowed = ini && iniGet(ini, MODULES, on, sizeof on) && on[0] == '1';
 	free(ini);
-	return !allowed ? TRACK_LUMA : there(TRACK_OFF_FILE) ? TRACK_OFF : trackRuns() ? TRACK_ON : TRACK_FAILED;
+	return trackKnown = !allowed ? TRACK_LUMA : there(TRACK_OFF_FILE) ? TRACK_OFF : trackRuns() ? TRACK_ON : TRACK_FAILED;
 }
 
 void trackStart(void)
@@ -389,6 +398,7 @@ void trackStart(void)
 	Result r = pmAppInit();
 	if (R_SUCCEEDED(r)) { r = PMAPP_LaunchTitle(&program, 0); pmAppExit(); }
 	remove(TRACK_TRY);
+	trackKnown = -1;
 	netNote("Erfolge: Modul gestartet 0x%08lX", r);
 }
 
@@ -398,6 +408,7 @@ const char *trackAllow(void)
 	char path[48];
 	remove(TRACK_TRY);
 	remove(TRACK_OFF_FILE);
+	trackKnown = -1;
 	if (trackState() != TRACK_LUMA) return NULL;
 	// Der Schalter gilt fuer alles, was dort liegt. Fremde Dateien schaltet Mivuu nicht ungefragt mit ein.
 	for (int i = 0; i < 5; i++) { snprintf(path, sizeof path, "sdmc:/luma/%s.firm", firms[i]); if (there(path)) return T("Eigene Firmware in /luma: siehe README"); }
@@ -409,6 +420,7 @@ const char *trackAllow(void)
 	char *ini = readConfig();
 	const bool ok = ini && iniSet(ini, CONFIG_MAX, MODULES, "1") && writeConfig(ini);
 	free(ini);
+	trackKnown = -1;
 	return ok ? NULL : T("Luma-Einstellungen nicht änderbar");
 }
 

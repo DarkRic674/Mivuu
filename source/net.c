@@ -1,4 +1,5 @@
 #include "net.h"
+#include "disk.h"
 #include "lang.h"
 #include <3ds.h>
 #include <stdio.h>
@@ -37,17 +38,16 @@ static int turn;
 
 void netNote(const char *fmt, ...)
 {
-	static bool started;
-	FILE *f = netLog ? fopen(netLog, started ? "a" : "w") : NULL;
-	if (!f) return;
-	started = true;
+	char line[260];
+	if (!netLog) return;
 	va_list a;
 	va_start(a, fmt);
-	fprintf(f, "%9llu ms  ", osGetTime() % 1000000000ULL);
-	vfprintf(f, fmt, a);
-	fputc('\n', f);
+	int n = snprintf(line, sizeof line, "%9llu ms  ", osGetTime() % 1000000000ULL);
+	n += vsnprintf(line + n, sizeof line - n - 1, fmt, a);
 	va_end(a);
-	fclose(f);
+	if (n > (int)sizeof line - 2) n = sizeof line - 2;
+	strcpy(line + n, "\n");
+	diskLog(netLog, line);
 }
 
 int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *olen)

@@ -20,6 +20,7 @@
 #include "play.h"
 #include "home.h"
 #include "update.h"
+#include "disk.h"
 #include "net.h"
 #include "news.h"
 #include "pair.h"
@@ -135,7 +136,8 @@ static void moveCell(int from, int to)
 static void ownOrder(void);
 static void saveLayout(void)
 {
-	FILE *f = fopen(ROOT "/layout.new", "w");
+	DiskFile d;
+	FILE *f = diskBegin(&d);
 	if (!f) return;
 	for (int i = 0; i < lists[0].n; i++) {
 		const Cell *c = &lists[0].c[i];
@@ -147,7 +149,7 @@ static void saveLayout(void)
 			for (int k = 0; k < lists[v].n; k++) fprintf(f, ">%s\n", items[lists[v].c[k].item].dir);
 		} else fprintf(f, "%s\n", widgetInfo[c->kind].key);
 	}
-	if (!fclose(f)) { remove(ROOT "/layout.txt"); rename(ROOT "/layout.new", ROOT "/layout.txt"); }
+	diskEnd(&d, ROOT "/layout.txt");
 }
 
 static bool hasCell(CellKind kind, int item) // in allen Ansichten
@@ -171,6 +173,7 @@ static void loadLayout(void)
 	cellCap = gameCount + PICTURES + FOLDERS + 8;
 	if (!(taken = malloc(cellCap * 4 + 4))) svcBreak(USERBREAK_PANIC);
 	for (int v = 0; v <= FOLDERS; v++) if (!(lists[v].c = calloc(cellCap, sizeof(Cell)))) svcBreak(USERBREAK_PANIC);
+	diskRescue(ROOT "/layout.txt");
 	FILE *f = fopen(ROOT "/layout.txt", "r");
 	bool known = f != NULL;
 	if (!f) { addCell(0, CELL_RESUME, -1); addCell(1, CELL_MUSIC, -1); }
@@ -217,7 +220,7 @@ static void loadLayout(void)
 // Zwei Threads mit je einem Auftrag: `job` liest von der SD-Karte, `net` spricht mit SteamGridDB.
 // Der Hauptthread fasst einen Auftrag nur an, wenn sein state != BUSY ist.
 enum { IDLE, BUSY, DONE };
-typedef enum { JOB_TILE, JOB_SCENE, JOB_SOUND, JOB_FOLDERS, JOB_THEME, JOB_START, JOB_CARD } JobType;
+typedef enum { JOB_TILE, JOB_SCENE, JOB_SOUND, JOB_THEME, JOB_START, JOB_CARD, JOB_LOOK, JOB_SAVE } JobType;
 static struct {
 	volatile int state;
 	JobType type;
@@ -231,6 +234,9 @@ static struct {
 	char name[128];
 	Item card;
 	Pcm pcm;
+	char base[128];            // JOB_SAVE: wohin das Bild soll
+	bool dark;                 // JOB_LOOK
+	C2D_SpriteSheet look[4];
 } job;
 
 typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
@@ -269,17 +275,62 @@ static struct { Update found; enum { U_IDLE, U_CHECK, U_NONE, U_NEW, U_LOAD, U_D
 static u64 *playIds, selfId;       // selfId: der Titel, unter dem Mivuu selbst laeuft
 static int thisYear;
 static void *awardsScan(void);
-static void makeFolders(void)
+static bool cardInserted(void) { bool in = false; return R_SUCCEEDED(FSUSER_CardSlotIsInserted(&in)) && in; }
+static volatile bool cardSlot;     // dasselbe, im Hintergrund abgefragt
+static volatile bool foldersWanted; // erst wenn alles Sichtbare geladen ist
+static volatile bool startNoted;
+static void makeFolders(void) // im Hintergrund, ein Ordner nach dem anderen: Anlegen dauert auf manchen Karten sehr lange
 {
-	// games.txt sagt, welcher Ordner zu welchem Spiel gehoert
-	FILE *f = fopen(ROOT "/games.txt", "w");
-	char path[128];
-	for (int i = 0; i <= THEME_ITEM && !quitting; i++) {
+	static bool done;
+	if (done || !foldersWanted) return;
+	done = true;
+	const int n = THEME_ITEM + 1;
+	bool *there = calloc(n, 1);
+	static const char *roots[] = { "games", "system", "widgets", "folders" };
+	char path[128], *text = NULL;
+	for (int r = 0; r < 4 && there; r++) { // einmal auflisten statt jeden Ordner einzeln zu versuchen
+		snprintf(path, sizeof path, ROOT "/%s", roots[r]);
+		DIR *d = opendir(path);
+		for (struct dirent *e; d && (e = readdir(d)); ) {
+			snprintf(path, sizeof path, "%s/%.60s", roots[r], e->d_name);
+			for (int i = 0; i < n; i++) if (!there[i] && !strcasecmp(items[i].dir, path)) { there[i] = true; break; }
+		}
+		if (d) closedir(d);
+	}
+	for (int i = 0; there && i < n && !quitting; i++) {
+		if (there[i]) continue;
 		snprintf(path, sizeof path, ROOT "/%s", items[i].dir);
 		mkdir(path, 0777);
-		if (f && i < PICTURE0) fprintf(f, "%s\t%s\n", items[i].dir, items[i].name);
+		diskIdle(); // Gespeichertes nicht warten lassen
+		cardSlot = cardInserted(); // das kann bei vielen neuen Spielen eine Weile dauern
+		svcSleepThread(60000000);
 	}
-	if (f) fclose(f);
+	free(there);
+	// games.txt sagt, welcher Ordner zu welchem Spiel gehoert. Nur schreiben, wenn sich etwas geaendert hat.
+	DiskFile d;
+	FILE *f = diskBegin(&d);
+	for (int i = 0; f && i < PICTURE0; i++) fprintf(f, "%s\t%s\n", items[i].dir, items[i].name);
+	if (!f || fflush(f)) return;
+	FILE *old = fopen(ROOT "/games.txt", "rb");
+	bool same = old && (text = malloc(d.size + 1)) && fread(text, 1, d.size + 1, old) == d.size && !memcmp(text, d.data, d.size);
+	if (old) fclose(old);
+	free(text);
+	if (same) { fclose(f); free(d.data); } else diskEnd(&d, ROOT "/games.txt");
+}
+
+// Die meisten Spielordner sind leer. Einmal nachsehen spart je Spiel rund 15 vergebliche Versuche, eine Datei zu oeffnen.
+static u8 *dirKnown;               // 0 unbekannt, 1 leer, 2 etwas drin
+static bool dirEmpty(int i, const char *dir)
+{
+	if (!dirKnown || !dirKnown[i]) {
+		bool any = false;
+		DIR *d = opendir(dir);
+		for (struct dirent *e; d && !any && (e = readdir(d)); ) any = e->d_name[0] != '.';
+		if (d) closedir(d);
+		if (!dirKnown) return !any;
+		dirKnown[i] = any ? 2 : 1;
+	}
+	return dirKnown[i] == 1;
 }
 
 static void loadScene(const Item *it, const char *dir)
@@ -287,17 +338,48 @@ static void loadScene(const Item *it, const char *dir)
 	char base[128];
 	ImageSrc prev = { .data = job.preview, .len = job.previewLen };
 	snprintf(base, sizeof base, "%s/hero", dir);
-	job.pixels = heroFromImage(job.preview && job.previewKind == ART_HERO ? prev : (ImageSrc){ base });
+	const bool empty = dirEmpty(job.item, dir);
+	if (!empty || job.preview) job.pixels = heroFromImage(job.preview && job.previewKind == ART_HERO ? prev : (ImageSrc){ base });
 	job.custom = job.pixels != NULL;
 	if (!job.pixels) {
 		snprintf(base, sizeof base, "%s/cover", dir);
-		uint32_t *t = tileFromImage(job.preview && job.previewKind == ART_COVER ? prev : (ImageSrc){ base }, it->wide);
+		uint32_t *t = empty && !job.preview ? NULL : tileFromImage(job.preview && job.previewKind == ART_COVER ? prev : (ImageSrc){ base }, it->wide);
 		if (!t && it->icon) t = tileFromIcon(it->icon, it->iconSize);
 		if (t) job.pixels = backdropFromTile(t);
 		free(t);
 	}
 	snprintf(base, sizeof base, "%s/logo", dir);
-	job.logo = logoFromImage(job.preview && job.previewKind == ART_LOGO ? prev : (ImageSrc){ base });
+	if (!empty || job.preview) job.logo = logoFromImage(job.preview && job.previewKind == ART_LOGO ? prev : (ImageSrc){ base });
+}
+
+// Hell oder Dunkel: laedt im Hintergrund, getauscht wird zwischen zwei Bildern.
+static C2D_SpriteSheet sheet, topBg, topUi, bottomBg;
+static bool lookDark;
+static u32 lookNext;
+static void lookFree(C2D_SpriteSheet *s) { audioLock(true); for (int i = 0; i < 4; i++) if (s[i]) { C2D_SpriteSheetFree(s[i]); s[i] = NULL; } audioLock(false); }
+static bool lookLoad(C2D_SpriteSheet *to, bool dark)
+{
+	static const char *names[4] = { "sheet", "top", "topui", "bottom" };
+	char path[48];
+	for (int i = 0; i < 4; i++) {
+		snprintf(path, sizeof path, "romfs:/%s%s.t3x", names[i], dark ? "_dark" : "");
+		audioLock(true);
+		to[i] = C2D_SpriteSheetLoad(path);
+		audioLock(false);
+		if (!to[i]) { lookFree(to); return false; }
+		if (i) C3D_TexSetWrap(C2D_SpriteSheetGetImage(to[i], 0).tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+	}
+	return true;
+}
+
+static void lookUse(C2D_SpriteSheet *from, bool dark) // nur aufrufen, wenn die GPU nichts zeichnet
+{
+	C2D_SpriteSheet old[4] = { sheet, topBg, topUi, bottomBg };
+	sheet = from[0]; topBg = from[1]; topUi = from[2]; bottomBg = from[3];
+	lookFree(old);
+	lookDark = dark;
+	inkColor = dark ? C2D_Color32(236, 236, 246, 255) : C2D_Color32(74, 74, 86, 255);
+	softColor = dark ? C2D_Color32(164, 163, 190, 255) : C2D_Color32(132, 131, 152, 255);
 }
 
 static void worker(void *arg)
@@ -309,21 +391,22 @@ static void worker(void *arg)
 		const Item *it = &items[job.item];
 		snprintf(dir, sizeof dir, ROOT "/%s", it->dir);
 		if (job.type == JOB_TILE) {
+			const bool empty = dirEmpty(job.item, dir);
 			snprintf(base, sizeof base, "%s/name.txt", dir);
-			FILE *f = it->kind == ITEM_FOLDER ? NULL : fopen(base, "r"); // Ordnernamen stehen in layout.txt
+			FILE *f = empty || it->kind == ITEM_FOLDER ? NULL : fopen(base, "r"); // Ordnernamen stehen in layout.txt
 			if (f) {
 				if (fgets(job.name, sizeof job.name, f)) job.name[strcspn(job.name, "\r\n")] = 0;
 				fclose(f);
 			}
 			snprintf(base, sizeof base, "%s/cover", dir);
-			job.pixels = tileFromImage((ImageSrc){ base }, it->wide);
+			if (!empty) job.pixels = tileFromImage((ImageSrc){ base }, it->wide);
 			job.custom = job.pixels != NULL;
 			if (!job.pixels && it->icon) job.pixels = tileFromIcon(it->icon, it->iconSize);
 		} else if (job.type == JOB_SCENE) loadScene(it, dir);
 		else if (job.type == JOB_THEME) job.pixels = heroFromImage((ImageSrc){ ROOT "/theme/hero" });
 		else if (job.type == JOB_SOUND) {
 			snprintf(base, sizeof base, "%s/hover", dir);
-			if (!pcmFromFile(base, &job.pcm) && it->kind == ITEM_TITLE) {
+			if ((dirEmpty(job.item, dir) || !pcmFromFile(base, &job.pcm)) && it->kind == ITEM_TITLE) {
 				u32 size;
 				u8 *banner = exefsRead(it, "banner", 2 * 1024 * 1024, &size);
 				if (banner) pcmFromBanner(banner, size, &job.pcm);
@@ -334,15 +417,28 @@ static void worker(void *arg)
 		} else if (job.type == JOB_CARD) {
 			job.custom = cardLoad(&job.card);
 			if (job.custom) { snprintf(dir, sizeof dir, ROOT "/%s", job.card.dir); mkdir(dir, 0777); }
-		} else makeFolders();
+		} else if (job.type == JOB_LOOK) lookLoad(job.look, job.dark);
+		else if (job.type == JOB_SAVE) {
+			mkdir(dir, 0777); // wird vielleicht gerade erst angelegt
+			job.custom = artSave(job.base, job.preview, job.previewLen);
+			diskFlush(); // der Name daneben, bevor die Kachel neu gelesen wird
+		}
 		__dmb();
 		job.state = DONE;
 	}
 }
 
-static void startJob(JobType type, int item)
+static char saveBase[128];         // ausgesuchtes Bild, das noch auf die SD-Karte muss
+static u8 *saveData;
+static size_t saveLen;
+static int saveItem;
+static void startJob(JobType type, int item, u8 *data, size_t len) // data gehoert danach dem Auftrag
 {
 	memset(&job, 0, sizeof job);
+	job.preview = data;
+	job.previewLen = len;
+	job.dark = cfg.dark;
+	if (type == JOB_SAVE) strcpy(job.base, saveBase);
 	job.type = type;
 	job.item = item;
 	job.state = BUSY;
@@ -578,7 +674,6 @@ static bool sceneAsked;
 static C3D_Tex miiTex;
 static bool miiReady;
 static C3D_RenderTarget *top, *topRight, *bottom;
-static C2D_SpriteSheet sheet, topBg, topUi, bottomBg;
 static C2D_Font fonts[3];          // je Schriftgroesse eigens gerastert, immer 1:1 gezeichnet
 enum { SMALL, NORMAL, TITLE };
 static C2D_TextBuf textBuf, measureBuf; // measureBuf nur zum Ausmessen
@@ -629,13 +724,13 @@ static const struct { const char *name; u8 c[4][3]; } themes[] = { // Ecken: obe
 	{ "Lavendel", { { 205, 185, 255 }, { 185, 195, 255 }, { 225, 190, 250 }, { 165, 170, 250 } } },
 	{ "Zitrone", { { 255, 240, 140 }, { 235, 250, 150 }, { 255, 220, 140 }, { 190, 240, 160 } } } };
 #define THEME_COUNT (int)(sizeof themes / sizeof *themes)
-static bool wantLook, wantTheme, themeReady;
+static bool wantTheme, themeReady;
 static C3D_Tex themeTex;
 static u64 miiNext, pollNext;
 static Mode mode;
 static int sel;                    // 0..cellCount-1: Kachel, danach das Dock
 static int lastCell, resumeItem = -1, hoverTime;
-static bool soundAsked, foldersAsked, startAsked;
+static bool soundAsked, startAsked;
 #define LAUNCH_FRAMES 52
 static float scroll, scrollTarget;
 static int launchTime;
@@ -833,19 +928,18 @@ static void cardSet(const Item *it) // NULL: leer; nur aufrufen, wenn kein Auftr
 	for (int v = 0; v <= FOLDERS; v++) for (int i = 0; i < lists[v].n; i++) if (lists[v].c[i].kind == CELL_CARD) lists[v].c[i].k = it ? 0.3f : -0.12f;
 }
 
-static bool cardInserted(void) { bool in = false; return R_SUCCEEDED(FSUSER_CardSlotIsInserted(&in)) && in; }
 
 static bool cardTick(void) // true: ein Auftrag laeuft
 {
 	if (frame % 20 || mode == MODE_PICK || mode == MODE_MENU || launchItem >= 0 || anim.want || (net.state != IDLE && (net.type == NET_AUTO || net.type == NET_ANIM))) return false;
-	if (!cardInserted()) {
+	if (!cardSlot) {
 		if (cardIn || cardTries) { cardSet(NULL); audioTick(false); }
 		cardRead = false;
 		cardTries = cardWait = 0;
 		return false;
 	}
 	if (cardRead || cardWait-- > 0) return false; // direkt nach dem Einstecken antwortet sie manchmal noch nicht
-	startJob(JOB_CARD, CARD_ITEM);
+	startJob(JOB_CARD, CARD_ITEM, NULL, 0);
 	return true;
 }
 
@@ -864,6 +958,7 @@ static const Player *playing(int item, int kind) { return play3[kind].has && pla
 
 static void refresh(int item) // Bilder dieses Items neu laden
 {
+	if (dirKnown) dirKnown[item] = 0;
 	for (int k = 0; k < ART_KINDS; k++) if (play3[k].item == item) play3[k].has = false;
 	for (int i = 0; i < slotCount; i++) if (slots[i].item == item) slots[i].loaded = false;
 	for (int i = 0; i < 2; i++) if (scenes[i].item == item) scenes[i].item = -1;
@@ -882,20 +977,18 @@ static void loadLast(void)
 
 static void saveLast(int i)
 {
-	FILE *f = fopen(ROOT "/last.txt", "w");
-	if (!f) return;
-	fputs(items[i].dir, f);
-	fclose(f);
+	diskText(ROOT "/last.txt", items[i].dir);
 }
 
 static void ownOrder(void) { if (cfg.sorted) { cfg.sorted = 0; saveSettings(); } } // von Hand verschoben: das ist jetzt die eigene Reihenfolge
 static void saveSettings(void)
 {
-	FILE *f = fopen(SETTINGS_FILE, "w");
+	DiskFile d;
+	FILE *f = diskBegin(&d);
 	if (!f) return;
 	fprintf(f, "dark=%d\ntheme=%d\nsorted=%d\nrows=%d\nanimated=%d\ncard=%d\nquiet=%d\nlang=%d\nchannel=%s\nlastMsg=%s\n",
 		cfg.dark, cfg.theme, cfg.sorted, cfg.rows, cfg.animated, cfg.card, cfg.quiet, cfg.lang, cfg.channel, cfg.lastMsg);
-	fclose(f);
+	diskEnd(&d, SETTINGS_FILE);
 }
 
 static void toggleMusic(void) { cfg.quiet = !audioPaused(); audioPause(cfg.quiet); saveSettings(); }
@@ -903,6 +996,7 @@ static void toggleMusic(void) { cfg.quiet = !audioPaused(); audioPause(cfg.quiet
 static bool loadSettings(void) // false: erster Start
 {
 	char line[128];
+	diskRescue(SETTINGS_FILE);
 	FILE *f = fopen(SETTINGS_FILE, "r");
 	if (!f) return false;
 	while (fgets(line, sizeof line, f)) {
@@ -1050,8 +1144,7 @@ static bool needKey(void)
 		size_t n = 0;
 		for (char *p = key; *p; p++) if (isalnum((u8)*p)) sgdbKey[n++] = *p;
 		sgdbKey[n] = 0;
-		FILE *f = fopen(KEY_FILE, "w");
-		if (f) { fputs(sgdbKey, f); fclose(f); }
+		diskText(KEY_FILE, sgdbKey);
 	}
 	return sgdbKey[0];
 }
@@ -1105,8 +1198,7 @@ static void takeImage(void)
 		if (picture) { // Bild-Widgets zeigen alles als Kachel und heissen wie das Spiel
 			char path[140];
 			snprintf(path, sizeof path, "%s/name.txt", base);
-			FILE *f = fopen(path, "w");
-			if (f) { fputs(pick.games[pick.game].name, f); fclose(f); }
+			diskText(path, pick.games[pick.game].name);
 			snprintf(items[pick.item].name, sizeof items[0].name, "%s", pick.games[pick.game].name);
 		}
 		size_t n = strlen(base);
@@ -1123,11 +1215,16 @@ static void takeImage(void)
 			closePicker();
 			return;
 		}
-		bool ok = artSave(base, pick.thumb[i].data, pick.thumb[i].len);
-		say(ok ? T("Gespeichert!") : T("Speichern hat nicht geklappt"));
+		free(saveData);
+		saveData = pick.thumb[i].data; // das Schreiben passiert im Hintergrund
+		saveLen = pick.thumb[i].len;
+		saveItem = pick.item;
+		snprintf(saveBase, sizeof saveBase, "%s", base);
+		pick.thumb[i].data = NULL;
+		say(T("Gespeichert!"));
 		audioTick(true);
 		closePicker();
-		if (ok && pick.item == THEME_ITEM) { cfg.theme = THEME_OWN; wantTheme = true; saveSettings(); if (setup) setupShow(6); }
+		if (pick.item == THEME_ITEM) { cfg.theme = THEME_OWN; saveSettings(); if (setup) setupShow(6); }
 		return;
 	}
 }
@@ -1256,7 +1353,7 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 			pick.message = net.count ? NULL : pick.animated ? T("Nichts Animiertes gefunden") : T("Dafür gibt es keine Bilder");
 		}
 	}
-	if ((net.type <= NET_THUMB || net.type == NET_AUTO) && (net.status == 401 || net.status == 403)) { sgdbKey[0] = 0; remove(KEY_FILE); } // beim naechsten Mal neu fragen
+	if ((net.type <= NET_THUMB || net.type == NET_AUTO) && (net.status == 401 || net.status == 403)) { sgdbKey[0] = 0; diskText(KEY_FILE, ""); } // beim naechsten Mal neu fragen
 	free(net.data);
 	free(net.pixels);
 	net.data = NULL;
@@ -1380,6 +1477,12 @@ static void finishJob(void) // laeuft nach C3D_FrameBegin, die GPU ist dann fert
 			memcpy(themeTex.data, job.pixels, HERO_TW * HERO_TH * 2);
 			C3D_TexFlush(&themeTex);
 		}
+	} else if (job.type == JOB_LOOK) {
+		if (job.look[3]) lookUse(job.look, job.dark);
+	} else if (job.type == JOB_SAVE) {
+		refresh(job.item);
+		if (!job.custom) say(T("Speichern hat nicht geklappt"));
+		else if (job.item == THEME_ITEM) wantTheme = true;
 	} else if (job.type == JOB_START) {
 		playKnown = job.custom;
 		free(awardCount);
@@ -1411,13 +1514,20 @@ static int yearItem(void);
 static bool wantTile(int i)
 {
 	if (i < 0 || items[i].kind == ITEM_CARD || findSlot(i)) return false;
-	startJob(JOB_TILE, i);
+	startJob(JOB_TILE, i, NULL, 0);
 	return true;
 }
 
 static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound, sichtbare Kacheln, Ordner
 {
-	if (job.state != IDLE || launchItem >= 0 || cardTick()) return;
+	if (job.state != IDLE || launchItem >= 0) return;
+	if (saveData) { // ausgesuchtes Bild ablegen
+		startJob(JOB_SAVE, saveItem, saveData, saveLen);
+		saveData = NULL;
+		return;
+	}
+	if (cfg.dark != lookDark && frame >= lookNext) { lookNext = frame + 120; startJob(JOB_LOOK, 0, NULL, 0); return; } // klappt es nicht, spaeter nochmal
+	if (cardTick()) return;
 	if (mode == MODE_PICK) { // Vorschau des gewaehlten Bilds oben
 		int t = pick.sel % perPage();
 		if (pick.count && pick.shown != pick.sel && pick.thumb[t].index == pick.sel && pick.thumb[t].state == T_OK) {
@@ -1437,16 +1547,16 @@ static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound,
 		}
 		return;
 	}
-	if (wantTheme) { wantTheme = false; startJob(JOB_THEME, THEME_ITEM); return; }
+	if (wantTheme) { wantTheme = false; startJob(JOB_THEME, THEME_ITEM, NULL, 0); return; }
 	if (mode == MODE_LIST && page.id == PAGE_YEAR) wantTile(yearItem());
 	if (mode == MODE_LIST || mode == MODE_CHAT) return;
 	int focus = focusItem();
 	if (wantTile(focus)) return;
 	if (focus >= 0 && !sceneAsked && hoverTime >= SCENE_DELAY) {
 		sceneAsked = true;
-		if (scenes[cur].item != focus) { startJob(JOB_SCENE, focus); return; }
+		if (scenes[cur].item != focus) { startJob(JOB_SCENE, focus, NULL, 0); return; }
 	}
-	if (focus >= 0 && !soundAsked && hoverTime >= HOVER_DELAY && mode == MODE_GRID) { soundAsked = true; startJob(JOB_SOUND, focus); return; }
+	if (focus >= 0 && !soundAsked && hoverTime >= HOVER_DELAY && mode == MODE_GRID) { soundAsked = true; startJob(JOB_SOUND, focus, NULL, 0); return; }
 	int need = DOCK + 3;
 	for (int i = 0; i < cellCount; i++) {
 		float x = cellX(&cells[i]) - scroll;
@@ -1461,8 +1571,8 @@ static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound,
 		}
 	}
 	for (int i = gameCount; i < PICTURE0; i++) if (wantTile(i)) return;
-	if (!startAsked) { startAsked = true; playKnown = false; startJob(JOB_START, 0); return; } // solange darf niemand den Verlauf lesen
-	if (!foldersAsked) { foldersAsked = true; startJob(JOB_FOLDERS, 0); }
+	if (!startAsked) { startAsked = true; playKnown = false; startJob(JOB_START, 0, NULL, 0); return; } // solange darf niemand den Verlauf lesen
+	foldersWanted = true;
 }
 
 // ---------------------------------------------------------------- Zeichnen
@@ -1498,43 +1608,55 @@ static bool fontHas(C2D_Font font, const char *s)
 	return true;
 }
 
-// align: 0 links, 1 mittig, 2 rechts. Zu lange Texte werden mit ... gekuerzt. Liefert die Breite.
+// Schriftwahl, Breite und Kuerzung eines Textes, gemerkt: beides kostete in jedem Bild mehr als das Zeichnen.
 static float zoom = 1; // > 1: Schrift in grossen Kacheln
-static float text(const char *str, float x, float cy, int size, float maxW, int align, u32 color)
+typedef struct { char key[129], buf[132]; u32 hash, used; int size; float maxW, zoom, w, h, s; C2D_Font f; } Fit;
+static const Fit *fit(const char *str, int size, float maxW, float z)
 {
 	static const float systemScale[3] = { 0.45f, 0.58f, 1.1f };
-	C2D_Font f = fonts[size] && fontHas(fonts[size], str) ? fonts[size] : NULL;
-	float s = f ? C2D_FontGetInfo(f)->tglp->cellHeight / 30.0f : systemScale[size], w, h; // citro2d normt Schriften auf 30 px
-	if (f && zoom > 1) f = fonts[TITLE]; // verkleinert schaerfer als die kleine Schrift vergroessert
-	s *= zoom;
-	char buf[132];
-	C2D_Text t;
-	snprintf(buf, sizeof buf - 3, "%s", str);
-	for (size_t len = strlen(buf);;) {
-		C2D_TextBufClear(measureBuf);
-		C2D_TextFontParse(&t, f, measureBuf, buf);
-		C2D_TextGetDimensions(&t, s, s, &w, &h);
-		if (w <= maxW || len < 2) break;
-		do len--; while (len > 1 && (buf[len] & 0xC0) == 0x80);
-		while (len > 1 && buf[len - 1] == ' ') len--;
-		strcpy(buf + len, "...");
+	static Fit all[32][4];
+	static u32 clock;
+	u32 hash = size;
+	for (int i = 0; i < 128 && str[i]; i++) hash = (hash ^ (u8)str[i]) * 16777619u;
+	Fit *set = all[(hash ^ hash >> 15) % 32], *e = set;
+	for (int i = 0; i < 4; i++) {
+		Fit *f = &set[i];
+		if (f->hash == hash && f->s && f->size == size && f->maxW == maxW && f->zoom == z && !strncmp(f->key, str, sizeof f->key - 1)) { f->used = ++clock; return f; }
+		if (f->used < e->used) e = f;
 	}
-	C2D_TextFontParse(&t, f, textBuf, buf);
-	C2D_TextOptimize(&t);
-	C2D_DrawText(&t, C2D_WithColor, roundf(x - w * align / 2), roundf(cy - h / 2), 0, s, s, color);
-	return w;
+	e->hash = hash;
+	e->used = ++clock;
+	snprintf(e->key, sizeof e->key, "%s", str);
+	strcpy(e->buf, e->key);
+	e->size = size; e->maxW = maxW; e->zoom = z;
+	e->f = fonts[size] && fontHas(fonts[size], str) ? fonts[size] : NULL;
+	e->s = (e->f ? C2D_FontGetInfo(e->f)->tglp->cellHeight / 30.0f : systemScale[size]) * z; // citro2d normt Schriften auf 30 px
+	if (e->f && z > 1) e->f = fonts[TITLE]; // verkleinert schaerfer als die kleine Schrift vergroessert
+	for (size_t len = strlen(e->buf);;) {
+		C2D_Text t;
+		C2D_TextBufClear(measureBuf);
+		C2D_TextFontParse(&t, e->f, measureBuf, e->buf);
+		C2D_TextGetDimensions(&t, e->s, e->s, &e->w, &e->h);
+		if (e->w <= maxW || len < 2) break;
+		do len--; while (len > 1 && (e->buf[len] & 0xC0) == 0x80);
+		while (len > 1 && e->buf[len - 1] == ' ') len--;
+		strcpy(e->buf + len, "...");
+	}
+	return e;
 }
 
-static float textWidth(const char *str, int size)
+// align: 0 links, 1 mittig, 2 rechts. Zu lange Texte werden mit ... gekuerzt. Liefert die Breite.
+static float text(const char *str, float x, float cy, int size, float maxW, int align, u32 color)
 {
-	C2D_Font f = fonts[size] && fontHas(fonts[size], str) ? fonts[size] : NULL;
-	float s = f ? C2D_FontGetInfo(f)->tglp->cellHeight / 30.0f : 1.1f, w;
+	const Fit *e = fit(str, size, maxW, zoom);
 	C2D_Text t;
-	C2D_TextBufClear(measureBuf);
-	C2D_TextFontParse(&t, f, measureBuf, str);
-	C2D_TextGetDimensions(&t, s, s, &w, NULL);
-	return w;
+	C2D_TextFontParse(&t, e->f, textBuf, e->buf);
+	C2D_TextOptimize(&t);
+	C2D_DrawText(&t, C2D_WithColor, roundf(x - e->w * align / 2), roundf(cy - e->h / 2), 0, e->s, e->s, color);
+	return e->w;
 }
+
+static float textWidth(const char *str, int size) { return fit(str, size, 1e6f, 1)->w; }
 
 // Grosser Titel, bei Bedarf in zwei Zeilen am Leerzeichen naechst der Mitte
 static void wrapWords(const char *s, float max, int size, void (*emit)(const char *, int), int kind);
@@ -1615,16 +1737,16 @@ static void backdrop(float w)
 		const float x = (HERO_W - w) / 2;
 		const Tex3DS_SubTexture sub = { w, HERO_H, x / HERO_TW, 1, (x + w) / HERO_TW, 1 - (float)HERO_H / HERO_TH };
 		image((C2D_Image){ &themeTex, &sub }, 0, 0, 1, 0.8f);
-		C2D_DrawRectSolid(0, 0, 0, w, 240, cfg.dark ? C2D_Color32(20, 20, 32, 110) : C2D_Color32(255, 255, 255, 80));
+		C2D_DrawRectSolid(0, 0, 0, w, 240, lookDark ? C2D_Color32(20, 20, 32, 110) : C2D_Color32(255, 255, 255, 80));
 		if (w <= 320) {
-			C2D_DrawRectSolid(0, 0, 0, w, 34, cfg.dark ? C2D_Color32(30, 30, 42, 190) : C2D_Color32(248, 247, 253, 205));
-			const u32 clear = cfg.dark ? C2D_Color32(30, 30, 42, 0) : C2D_Color32(248, 247, 253, 0), full = cfg.dark ? C2D_Color32(30, 30, 42, 210) : C2D_Color32(248, 247, 253, 215);
+			C2D_DrawRectSolid(0, 0, 0, w, 34, lookDark ? C2D_Color32(30, 30, 42, 190) : C2D_Color32(248, 247, 253, 205));
+			const u32 clear = lookDark ? C2D_Color32(30, 30, 42, 0) : C2D_Color32(248, 247, 253, 0), full = lookDark ? C2D_Color32(30, 30, 42, 210) : C2D_Color32(248, 247, 253, 215);
 			C2D_DrawRectangle(0, 165, 0, w, 40, clear, clear, full, full);
 			C2D_DrawRectSolid(0, 205, 0, w, 35, full);
 		}
 	} else if (cfg.theme > 0 && cfg.theme < THEME_COUNT) {
 		u32 c[4];
-		for (int i = 0; i < 4; i++) c[i] = C2D_Color32(themes[cfg.theme].c[i][0], themes[cfg.theme].c[i][1], themes[cfg.theme].c[i][2], cfg.dark ? 62 : 128);
+		for (int i = 0; i < 4; i++) c[i] = C2D_Color32(themes[cfg.theme].c[i][0], themes[cfg.theme].c[i][1], themes[cfg.theme].c[i][2], lookDark ? 62 : 128);
 		C2D_DrawRectangle(0, 0, 0, w, 240, c[0], c[1], c[2], c[3]);
 	}
 }
@@ -1680,7 +1802,7 @@ static void juxtFaceAt(float x, float y, float size)
 static void playText(char *t, size_t cap, unsigned m);
 static void pill(const char *t, float y) // rechts neben dem Cover
 {
-	const u32 c = cfg.dark ? C2D_Color32(48, 48, 62, 255) : C2D_Color32(250, 249, 254, 255);
+	const u32 c = lookDark ? C2D_Color32(48, 48, 62, 255) : C2D_Color32(250, 249, 254, 255);
 	const float w = textWidth(t, SMALL), x = 116;
 	C2D_DrawCircleSolid(x, y, 0, 10, c);
 	C2D_DrawCircleSolid(x + w, y, 0, 10, c);
@@ -1743,10 +1865,10 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 	CellKind kind = inDock() || mode >= MODE_PICK ? CELL_TITLE : cells[sel].kind;
 	const char *track = audioTrackName();
 	if (first) juxtTick();
-	layer(0);
-	backdrop(400);
 	if (first) sceneFade = fminf(1, sceneFade + 0.05f);
 	const bool plain = mode == MODE_LIST || mode == MODE_CHAT;
+	layer(0);
+	if (plain || ease(sceneFade) < 1) backdrop(400); // sonst deckt drawScene alles ab
 	if (!plain) {
 		if (eye) { // etwas groesser, damit an den Raendern keine Luecke bleibt
 			layer(-5);
@@ -2140,7 +2262,7 @@ static void drawPicker(void)
 		const bool on = pick.animated == i;
 		sprite(sheet_tag_idx, x, 227, 1, 1);
 		if (on) {
-			const u32 c = cfg.dark ? C2D_Color32(96, 84, 170, 255) : C2D_Color32(214, 206, 255, 255);
+			const u32 c = lookDark ? C2D_Color32(96, 84, 170, 255) : C2D_Color32(214, 206, 255, 255);
 			C2D_DrawRectSolid(x - 43, 219, 0, 86, 16, c);
 			C2D_DrawCircleSolid(x - 43, 227, 0, 8, c);
 			C2D_DrawCircleSolid(x + 43, 227, 0, 8, c);
@@ -2177,9 +2299,9 @@ static void drawBottom(void)
 	else if (mode == MODE_CHAT) drawChatBottom();
 	else drawGrid();
 	C2D_ViewReset();
-	if (e < 1) C2D_DrawRectSolid(0, 0, 0, 320, 240, cfg.dark ? C2D_Color32(32, 32, 42, (u8)(235 * (1 - e))) : C2D_Color32(243, 243, 248, (u8)(235 * (1 - e))));
+	if (e < 1) C2D_DrawRectSolid(0, 0, 0, 320, 240, lookDark ? C2D_Color32(32, 32, 42, (u8)(235 * (1 - e))) : C2D_Color32(243, 243, 248, (u8)(235 * (1 - e))));
 	dim += ((mode == MODE_MENU) - dim) * 0.25f; // hellt nach dem Menue weich wieder auf
-	if (dim > 0.02f) C2D_DrawRectSolid(0, 0, 0, 320, 240, cfg.dark ? C2D_Color32(14, 14, 22, (u8)(170 * dim)) : C2D_Color32(236, 235, 246, (u8)(190 * dim)));
+	if (dim > 0.02f) C2D_DrawRectSolid(0, 0, 0, 320, 240, lookDark ? C2D_Color32(14, 14, 22, (u8)(170 * dim)) : C2D_Color32(236, 235, 246, (u8)(190 * dim)));
 	if (mode == MODE_MENU) drawMenu();
 }
 
@@ -2225,8 +2347,7 @@ static void startAuto(void)
 // ---------------------------------------------------------------- Listen-Seiten, Chat und Einrichtung
 static void keysChanged(void)
 {
-	FILE *f;
-	if (sgdbKey[0] && (f = fopen(KEY_FILE, "w"))) { fputs(sgdbKey, f); fclose(f); }
+	if (sgdbKey[0]) diskText(KEY_FILE, sgdbKey);
 	dcSave();
 }
 
@@ -2299,12 +2420,14 @@ static void sortTitles(int by) // 1 Name, 2 Spielzeit, 3 zuletzt gespielt, 0 eig
 	if (!order) return;
 	for (int i = 0; i < cellCount; i++) if (cells[i].kind == CELL_TITLE) order[n++] = cells[i].item;
 	if (by) {
-		FILE *f = cfg.sorted ? NULL : fopen(ORDER_FILE, "w"); // eigene Reihenfolge merken
+		DiskFile d;
+		FILE *f = cfg.sorted ? NULL : diskBegin(&d); // eigene Reihenfolge merken
 		for (int i = 0; f && i < n; i++) fprintf(f, "%s\n", items[order[i]].dir);
-		if (f) fclose(f);
+		if (f) diskEnd(&d, ORDER_FILE);
 		sortBy = by;
 		qsort(order, n, sizeof *order, byChoice);
 	} else {
+		diskFlush();
 		FILE *f = fopen(ORDER_FILE, "r");
 		char line[80];
 		int at = 0;
@@ -2716,7 +2839,7 @@ static void pageKey(char key)
 		break;
 	case PAGE_SETTINGS:
 		if (key != 'A') break;
-		if (arg == 0) { cfg.dark = !cfg.dark; wantLook = true; saveSettings(); fillPage(); }
+		if (arg == 0) { cfg.dark = !cfg.dark; lookNext = 0; saveSettings(); fillPage(); }
 		if (arg == 1) openPage(PAGE_THEMES);
 		if (arg == 2) { startAuto(); if (mode == MODE_LIST) fillPage(); }
 		if (arg == 3) openPage(PAGE_CHANNELS);
@@ -2824,7 +2947,7 @@ static void pageKey(char key)
 	case PAGE_HELLO: if (key == 'A') setupShow(3); break;
 	case PAGE_LOOK:
 		if (key != 'A') break;
-		if (cfg.dark != arg) { cfg.dark = arg; wantLook = true; }
+		if (cfg.dark != arg) { cfg.dark = arg; lookNext = 0; }
 		setupShow(4);
 		break;
 	case PAGE_MII:
@@ -2910,7 +3033,7 @@ static void drawAwardTop(void)
 	snprintf(a, sizeof a, T("%d von %d Erfolgen, %d von %d Punkten"), awards.done, awards.count, awards.earned, awards.points);
 	text(a, 200, 44, SMALL, 360, 1, SOFT);
 	const float full = 300, part = full * awards.done / awards.count;
-	C2D_DrawRectSolid(50, 55, 0, full, 5, cfg.dark ? C2D_Color32(60, 60, 78, 255) : C2D_Color32(222, 221, 236, 255));
+	C2D_DrawRectSolid(50, 55, 0, full, 5, lookDark ? C2D_Color32(60, 60, 78, 255) : C2D_Color32(222, 221, 236, 255));
 	C2D_DrawRectangle(50, 55, 0, part, 5, C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255), C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255));
 	layer(3);
 	sprite(sheet_cardB_idx, 64, 118, 1, 1);
@@ -2965,7 +3088,7 @@ static void drawPageTop(void)
 			head = big;
 			l[0] = up.step ? T("Wird geprüft und ausgepackt ...") : T("Wird geladen ...");
 			l[1] = T("Bitte nicht ausschalten");
-			C2D_DrawRectSolid(80, 186, 0, 240, 6, cfg.dark ? C2D_Color32(60, 60, 78, 255) : C2D_Color32(222, 221, 236, 255));
+			C2D_DrawRectSolid(80, 186, 0, 240, 6, lookDark ? C2D_Color32(60, 60, 78, 255) : C2D_Color32(222, 221, 236, 255));
 			C2D_DrawRectangle(80, 186, 0, 2.4f * (up.step ? 100 : up.percent), 6, C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255), C2D_Color32(80, 205, 255, 255), C2D_Color32(200, 110, 250, 255));
 		} else if (up.state == U_DONE) { head = T("Fertig!"); l[0] = homeOn() ? T("Der 3DS startet jetzt neu.") : T("Mivuu startet jetzt neu."); }
 		else if (up.state == U_NEW) {
@@ -3364,11 +3487,11 @@ static void gridTouch(u32 down, u32 held, u32 up)
 {
 	static float startX, startY, scrollStart;
 	static int x, y, holdTime;
-	static bool scrolling;
+	static bool scrolling, began;
 	touchPosition t;
 	hidTouchRead(&t);
-	if (down & KEY_TOUCH) { x = startX = t.px; y = startY = t.py; scrollStart = scrollTarget; scrolling = false; holdTime = 0; }
-	if (held & KEY_TOUCH) {
+	if (down & KEY_TOUCH) { began = true; x = startX = t.px; y = startY = t.py; scrollStart = scrollTarget; scrolling = false; holdTime = 0; }
+	if (held & KEY_TOUCH && began) {
 		x = t.px; y = t.py;
 		if (drag.cell >= 0) {
 			drag.px = x; drag.py = y;
@@ -3403,7 +3526,8 @@ static void gridTouch(u32 down, u32 held, u32 up)
 			}
 		}
 	}
-	if (!(up & KEY_TOUCH)) return;
+	if (!(up & KEY_TOUCH) || !began) return; // began: sonst tippt ein Stift, der noch von einer anderen Seite aufliegt, irgendein Spiel an
+	began = false;
 	if (drag.cell >= 0 && drag.into >= 0) {
 		int folder = cells[drag.into].item, title = cells[drag.cell].item;
 		drag.cell = drag.into = -1;
@@ -3515,27 +3639,26 @@ static void input(void)
 	}
 }
 
+static void background(unsigned tick) // laeuft alle 300 ms neben der Oberflaeche
+{
+	cardSlot = cardInserted();
+	if (tick % 4 == 0) {
+		u8 v;
+		u32 n;
+		if (R_SUCCEEDED(PTMU_GetBatteryLevel(&v))) batteryLevel = v / 5.0f;
+		if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&v))) charging = v;
+		if (R_SUCCEEDED(PTMU_GetTotalStepCount(&n))) steps = n;
+	}
+	if (!startNoted && (frame >= 60 || launchItem >= 0)) { homeStarted(); trackStart(); startNoted = true; homeOn(); trackState(); } // beide merken sich die Antwort fuer die Einstellungen
+	makeFolders();
+}
+
 static bool makeTex(C3D_Tex *t, int w, int h, GPU_TEXCOLOR f)
 {
 	if (!C3D_TexInit(t, w, h, f)) return false;
 	C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
 	C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE); // sonst mischt der Filter die gegenueberliegende Kante hinein
 	return true;
-}
-
-static void loadLook(void) // Hell oder Dunkel; nur aufrufen, wenn die GPU nichts zeichnet
-{
-	static const char *names[4] = { "sheet", "top", "topui", "bottom" };
-	C2D_SpriteSheet *to[4] = { &sheet, &topBg, &topUi, &bottomBg };
-	char path[48];
-	for (int i = 0; i < 4; i++) {
-		if (*to[i]) C2D_SpriteSheetFree(*to[i]);
-		snprintf(path, sizeof path, "romfs:/%s%s.t3x", names[i], cfg.dark ? "_dark" : "");
-		if (!(*to[i] = C2D_SpriteSheetLoad(path))) svcBreak(USERBREAK_PANIC);
-		if (i) C3D_TexSetWrap(C2D_SpriteSheetGetImage(*to[i], 0).tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-	}
-	inkColor = cfg.dark ? C2D_Color32(236, 236, 246, 255) : C2D_Color32(74, 74, 86, 255);
-	softColor = cfg.dark ? C2D_Color32(164, 163, 190, 255) : C2D_Color32(132, 131, 152, 255);
 }
 
 int main(int argc, char **argv)
@@ -3545,7 +3668,6 @@ int main(int argc, char **argv)
 	osSetSpeedupEnable(true); // New 3DS: volle Taktrate
 	gfxInitDefault();
 	if (updateApply(UPDATE_DIR, ROOT) && self && !strcmp(self, ROOT "/Mivuu.3dsx")) { gfxExit(); hbStart(self); return 0; } // ein abgebrochenes Update zu Ende bringen, der laufende Code ist noch der alte
-	homeStep(1);
 	if (homeStuck(self)) { gfxExit(); return 0; } // weiter ins normale HOME-Menue
 	romfsInit();
 	amInit();
@@ -3561,7 +3683,8 @@ int main(int argc, char **argv)
 	u8 system = CFG_LANGUAGE_EN;
 	CFGU_GetSystemLanguage(&system);
 	english = cfg.lang < 0 ? system != CFG_LANGUAGE_DE : cfg.lang;
-	loadLook();
+	homeStep(1);
+	{ C2D_SpriteSheet first[4] = { 0 }; if (!lookLoad(first, cfg.dark)) svcBreak(USERBREAK_PANIC); lookUse(first, cfg.dark); }
 	textBuf = C2D_TextBufNew(4096);
 	measureBuf = C2D_TextBufNew(512);
 	if (!textBuf || !measureBuf) svcBreak(USERBREAK_PANIC);
@@ -3636,6 +3759,9 @@ int main(int argc, char **argv)
 	if (!nt) nt = threadCreate(netWorker, NULL, 96 * 1024, prio + 1, -2, false);
 	if (!pt || !th || !nt) svcBreak(USERBREAK_PANIC);
 
+	dirKnown = calloc(CARD_ITEM + 1, 1);
+	cardSlot = cardIn;
+	diskStart(background);
 	homeStep(5);
 	netNote("Start: %llu ms", osGetTime() - began);
 	if (firstStart) setupShow(1);
@@ -3664,24 +3790,18 @@ int main(int argc, char **argv)
 				continue;
 			}
 			if (launchItem == CARD_ITEM && !cardInserted()) { launchItem = -1; say(T("Die Spielkarte fehlt")); continue; }
+			for (int i = 0; i < 500 && !startNoted; i++) svcSleepThread(10000000); // das Erfolge-Modul startet gerade noch
 			trackStart();
 			if (items[launchItem].id) homeWatch(items[launchItem].id); // DS-Karten: dort gibt es kein Plugin
 			aptSetChainloader(items[launchItem].id, items[launchItem].media);
 			break;
 		}
 		scroll += (scrollTarget - scroll) * 0.22f;
-		if (frame % 60 == 0) {
-			u8 v;
-			if (R_SUCCEEDED(PTMU_GetBatteryLevel(&v))) batteryLevel = v / 5.0f;
-			if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&v))) charging = v;
-			PTMU_GetTotalStepCount(&steps);
-		}
 		audioUpdate();
 
 		const float depth = osGet3DSliderState();
 		if ((depth > 0) != gfxIs3D()) gfxSet3D(depth > 0);
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-		if (wantLook) { wantLook = false; loadLook(); }
 		finishJob();
 		finishNet();
 		nextJob();
@@ -3691,7 +3811,7 @@ int main(int argc, char **argv)
 		C2D_TextBufClear(textBuf);
 		// Beim Start aus dem Hintergrund heraus aufblenden, vor einem Spiel ins Dunkle: Danach ist der Bildschirm kurz schwarz.
 		const float open = 1 - ease(frame / 26.0f), shut = launchItem < 0 ? 0 : ease((launchTime - 36) / 15.0f);
-		const u32 fade = shut > 0 ? C2D_Color32(0, 0, 0, (u8)(255 * shut)) : cfg.dark ? C2D_Color32(32, 32, 42, (u8)(255 * open)) : C2D_Color32(243, 243, 248, (u8)(255 * open));
+		const u32 fade = shut > 0 ? C2D_Color32(0, 0, 0, (u8)(255 * shut)) : lookDark ? C2D_Color32(32, 32, 42, (u8)(255 * open)) : C2D_Color32(243, 243, 248, (u8)(255 * open));
 		for (int i = 0; i < (depth > 0 ? 2 : 1); i++) {
 			C3D_RenderTarget *to = i ? topRight : top;
 			eye = i ? -depth : depth;
@@ -3699,20 +3819,21 @@ int main(int argc, char **argv)
 			C2D_SceneBegin(to);
 			drawTop(!i);
 			layer(0);
-			C2D_DrawRectSolid(0, 0, 0, 400, 240, fade);
+			if (fade >> 24) C2D_DrawRectSolid(0, 0, 0, 400, 240, fade); // unsichtbar kostet es die GPU genauso viel
 		}
 		eye = 0;
 		C2D_TargetClear(bottom, 0);
 		C2D_SceneBegin(bottom);
 		drawBottom();
-		C2D_DrawRectSolid(0, 0, 0, 320, 240, fade);
+		if (fade >> 24) C2D_DrawRectSolid(0, 0, 0, 320, 240, fade);
 		C3D_FrameEnd(0);
-		if (net.state == BUSY && !ownCore) svcSleepThread(netHeavy ? 45000000LL : 4000000LL); // Old 3DS: dem Netzwerk Rechenzeit lassen
-		if (++frame == 60) { homeStarted(); trackStart(); }
+		if (net.state == BUSY && !ownCore && netHeavy) svcSleepThread(20000000LL); // Old 3DS: beim Verschluesseln dem Netzwerk Rechenzeit lassen
+		frame++;
 		hoverTime++;
 	}
 
 	quitting = netAbort = pairStop = true;
+	diskExit();
 	LightEvent_Signal(&jobWake);
 	LightEvent_Signal(&netWake);
 	LightEvent_Signal(&playWake);
@@ -3720,6 +3841,8 @@ int main(int argc, char **argv)
 	threadFree(pt);
 	threadJoin(th, U64_MAX);
 	threadFree(th);
+	if (job.state == BUSY && job.type == JOB_SAVE) artSave(job.base, job.preview, job.previewLen); // gleich nach dem Aussuchen beendet
+	if (saveData) artSave(saveBase, saveData, saveLen);
 	if (R_SUCCEEDED(threadJoin(nt, 3000000000LL))) threadFree(nt); // haengt das Netzwerk, trotzdem beenden
 	audioExit();
 	C2D_Fini();

@@ -9,4 +9,5 @@ void audioSetup(bool on);              // die Einrichtung hat ihre eigene Musik;
 void audioPause(bool on);              // ebenso
 bool audioPaused(void);
 const char *audioTrackName(void);     // NULL: laeuft nicht
+void audioLock(bool on);               // um jedes linearAlloc und linearFree herum
 void audioExit(void);

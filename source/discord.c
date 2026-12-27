@@ -1,4 +1,5 @@
 #include "discord.h"
+#include "disk.h"
 #include "lang.h"
 #include "json.h"
 #include "net.h"
@@ -49,14 +50,15 @@ void dcLoad(const char *accountFile, const char *channelFile)
 
 void dcSave(void)
 {
-	FILE *f = fopen(accountPath, "w");
+	DiskFile d;
+	FILE *f = diskBegin(&d);
 	if (f) {
 		fprintf(f, "app=%s\nsecret=%s\nbot=%s\naccess=%s\nrefresh=%s\nuser=%s\nname=%s\n", dc.app, dc.secret, dc.bot, dc.access, dc.refresh, dc.user, dc.name);
-		fclose(f);
+		diskEnd(&d, accountPath);
 	}
-	if (!(f = fopen(channelPath, "w"))) return;
+	if (!(f = diskBegin(&d))) return;
 	for (int i = 0; i < dcChannelCount; i++) fprintf(f, "%s\t%s\t%s\n", dcChannels[i].id, dcChannels[i].lobby[0] ? dcChannels[i].lobby : "-", dcChannels[i].name);
-	fclose(f);
+	diskEnd(&d, channelPath);
 }
 
 int dcFind(const char *id)
