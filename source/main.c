@@ -21,6 +21,9 @@
 #include "home.h"
 #include "update.h"
 #include "disk.h"
+#include "songs.h"
+#include "notes.h"
+#include "extra.h"
 #include "net.h"
 #include "news.h"
 #include "pair.h"
@@ -60,7 +63,7 @@ static u32 inkColor, softColor;    // Schriftfarben, haengen an Hell/Dunkel
 #define WHITE C2D_Color32(255, 255, 255, 255)
 
 // ---------------------------------------------------------------- Kacheln (Reihenfolge frei verschiebbar)
-typedef enum { CELL_TITLE, CELL_PICTURE, CELL_RESUME, CELL_MUSIC, CELL_CLOCK, CELL_JUXT, CELL_STEPS, CELL_CARD, CELL_FOLDER } CellKind;
+typedef enum { CELL_TITLE, CELL_PICTURE, CELL_RESUME, CELL_MUSIC, CELL_CLOCK, CELL_JUXT, CELL_STEPS, CELL_CARD, CELL_FOLDER, CELL_NOTE } CellKind;
 typedef struct { CellKind kind; int item, w, col, row, cols, rows; float x, y, k; } Cell; // k: zusaetzliche Groesse, laeuft weich; w: 1 klein, 2 breit; cols, rows: Felder im Raster; x, y laufen weich zum Platz
 // Ansicht 0 ist die Hauptseite, 1..FOLDERS sind die Ordner. cells/cellCount meinen immer die offene Ansicht.
 static struct { Cell *c; int n; } lists[FOLDERS + 1];
@@ -74,7 +77,7 @@ static const struct { float tile, pitch, y; } grids[5] = { { 0 }, { 118, 126, 53
 static const struct { const char *key, *label; int w; } widgetInfo[] = {
 	[CELL_RESUME] = { "widget/resume", "Weiterspielen", 2 }, [CELL_MUSIC] = { "widget/music", "Musik", 2 },
 	[CELL_CLOCK] = { "widget/clock", "Uhr und Datum", 2 }, [CELL_JUXT] = { "widget/juxt", "Juxt-Posts", 2 }, [CELL_STEPS] = { "widget/steps", "Schritte", 1 },
-	[CELL_CARD] = { "widget/card", "Spielkarte", 1 } };
+	[CELL_CARD] = { "widget/card", "Spielkarte", 1 }, [CELL_NOTE] = { "note", "Notuu", 2 } }; // Notizen gibt es mehrmals, item ist ihre Nummer
 
 #define PICTURE0 (gameCount + DOCK)
 #define FOLDER0 (PICTURE0 + PICTURES)
@@ -96,7 +99,7 @@ static void layout(bool snap)
 	memset(taken, 0, cellCap * 4 + 4);
 	for (int i = 0; i < cellCount; i++) {
 		Cell *c = &cells[i];
-		c->rows = cfg.rows == 4 && c->kind != CELL_TITLE && c->kind < CELL_CARD ? 2 : 1; // bei 4 Reihen bleiben Widgets lesbar gross
+		c->rows = cfg.rows == 4 && c->kind != CELL_TITLE && (c->kind < CELL_CARD || c->kind == CELL_NOTE) ? 2 : 1; // bei 4 Reihen bleiben Widgets lesbar gross
 		c->cols = c->w * c->rows;
 		while (taken[from] == (1 << cfg.rows) - 1) from++;
 		c->col = from;
@@ -147,7 +150,8 @@ static void saveLayout(void)
 			const int v = c->item - FOLDER0 + 1;
 			fprintf(f, "%s %d %s\n", items[c->item].dir, items[c->item].symbol, items[c->item].name);
 			for (int k = 0; k < lists[v].n; k++) fprintf(f, ">%s\n", items[lists[v].c[k].item].dir);
-		} else fprintf(f, "%s\n", widgetInfo[c->kind].key);
+		} else if (c->kind == CELL_NOTE) fprintf(f, "note/%d %d\n", c->item, c->w);
+		else fprintf(f, "%s\n", widgetInfo[c->kind].key);
 	}
 	diskEnd(&d, ROOT "/layout.txt");
 }
@@ -170,7 +174,7 @@ static void loadLayout(void)
 {
 	char line[220];
 	int folder = 0;
-	cellCap = gameCount + PICTURES + FOLDERS + 8;
+	cellCap = gameCount + PICTURES + FOLDERS + 8 + NOTES;
 	if (!(taken = malloc(cellCap * 4 + 4))) svcBreak(USERBREAK_PANIC);
 	for (int v = 0; v <= FOLDERS; v++) if (!(lists[v].c = calloc(cellCap, sizeof(Cell)))) svcBreak(USERBREAK_PANIC);
 	diskRescue(ROOT "/layout.txt");
@@ -189,6 +193,10 @@ static void loadLayout(void)
 			snprintf(it->name, sizeof it->name, "%s", line[used] ? line + used : T("Ordner"));
 			addCell(cellCount, CELL_FOLDER, FOLDER0 + n - 1);
 			folder = n;
+		} else if (sscanf(line, "note/%d %d", &n, &arg) == 2) {
+			if (noteFind(n) < 0 || hasCell(CELL_NOTE, n)) continue;
+			addCell(cellCount, CELL_NOTE, n);
+			cells[cellCount - 1].w = arg == 1 ? 1 : 2;
 		} else if (title >= 0 && !hasCell(CELL_TITLE, title)) {
 			view = line[0] == '>' ? folder : 0;
 			addCell(cellCount, CELL_TITLE, title);
@@ -220,7 +228,7 @@ static void loadLayout(void)
 // Zwei Threads mit je einem Auftrag: `job` liest von der SD-Karte, `net` spricht mit SteamGridDB.
 // Der Hauptthread fasst einen Auftrag nur an, wenn sein state != BUSY ist.
 enum { IDLE, BUSY, DONE };
-typedef enum { JOB_TILE, JOB_SCENE, JOB_SOUND, JOB_THEME, JOB_START, JOB_CARD, JOB_LOOK, JOB_SAVE } JobType;
+typedef enum { JOB_TILE, JOB_SCENE, JOB_SOUND, JOB_THEME, JOB_START, JOB_CARD, JOB_LOOK, JOB_SAVE, JOB_ALBUMS, JOB_TRACKS, JOB_ACOVER, JOB_NOTE, JOB_NOTESAVE } JobType;
 static struct {
 	volatile int state;
 	JobType type;
@@ -237,9 +245,13 @@ static struct {
 	char base[128];            // JOB_SAVE: wohin das Bild soll
 	bool dark;                 // JOB_LOOK
 	C2D_SpriteSheet look[4];
+	void *ptr;                 // Alben, Songs oder Zeichenflaeche
+	int count;
+	Album album;
+	u8 color[3][3];
 } job;
 
-typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
+typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_JUXTPIC, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
 static struct {
 	volatile int state;
 	NetType type;
@@ -269,6 +281,9 @@ static volatile int autoDone, autoLoaded; // Fortschritt von NET_AUTO
 static volatile bool quitting, autoCancel;
 static struct { bool want; int item; ArtKind kind; bool wide; SgdbUrl url; char base[128]; volatile int percent, step; AnimError error; } anim; // Auftrag: Animation laden und umwandeln
 static LightEvent jobWake, netWake;
+#define PIC_BIG (512 * 128 * 2)
+#define PIC_SMALL (128 * 128 * 2)
+static volatile int albumsFound;
 #define UPDATE_DIR ROOT "/update"
 static struct { Update found; enum { U_IDLE, U_CHECK, U_NONE, U_NEW, U_LOAD, U_DONE } state; bool tell, want; volatile int percent, step; UpdateError error; int status; u64 next; } up; // found.tag leer: nichts Neues bekannt
 
@@ -384,7 +399,7 @@ static void lookUse(C2D_SpriteSheet *from, bool dark) // nur aufrufen, wenn die 
 
 static void worker(void *arg)
 {
-	char dir[96], base[128];
+	char dir[96], base[128], cover[180];
 	for (;;) {
 		LightEvent_Wait(&jobWake);
 		if (quitting) return;
@@ -418,6 +433,19 @@ static void worker(void *arg)
 			job.custom = cardLoad(&job.card);
 			if (job.custom) { snprintf(dir, sizeof dir, ROOT "/%s", job.card.dir); mkdir(dir, 0777); }
 		} else if (job.type == JOB_LOOK) lookLoad(job.look, job.dark);
+		else if (job.type == JOB_ALBUMS) { if ((job.ptr = malloc(ALBUMS * sizeof(Album)))) job.count = albumsScan(ROOT "/music", job.ptr, ALBUMS, &albumsFound, &quitting); }
+		else if (job.type == JOB_TRACKS) job.count = albumTracks(&job.album, job.ptr, ALBUM_TRACKS);
+		else if (job.type == JOB_ACOVER) {
+			static const char *names[] = { "cover", "folder" };
+			if (!job.item) job.pixels = albumCover((ImageSrc){ "romfs:/album" }, job.color);
+			for (int i = 0; i < 2 && job.item && !job.pixels; i++) { snprintf(cover, sizeof cover, "%s/%s", job.album.dir, names[i]); job.pixels = albumCover((ImageSrc){ cover }, job.color); }
+		} else if (job.type == JOB_NOTE) job.pixels = paperFromImage((ImageSrc){ job.base }, 252, 112, 256);
+		else if (job.type == JOB_NOTESAVE) {
+			int len = 0;
+			u8 *png = paperPng(job.ptr, NOTE_W, NOTE_H, &len);
+			if (png) { job.pixels = paperFromImage((ImageSrc){ .data = png, .len = len }, 252, 112, 256); job.custom = artSave(job.base, png, len); }
+			free(png);
+		}
 		else if (job.type == JOB_SAVE) {
 			mkdir(dir, 0777); // wird vielleicht gerade erst angelegt
 			job.custom = artSave(job.base, job.preview, job.previewLen);
@@ -432,18 +460,26 @@ static char saveBase[128];         // ausgesuchtes Bild, das noch auf die SD-Kar
 static u8 *saveData;
 static size_t saveLen;
 static int saveItem;
-static void startJob(JobType type, int item, u8 *data, size_t len) // data gehoert danach dem Auftrag
+static void prepJob(JobType type)
 {
 	memset(&job, 0, sizeof job);
-	job.preview = data;
-	job.previewLen = len;
-	job.dark = cfg.dark;
-	if (type == JOB_SAVE) strcpy(job.base, saveBase);
 	job.type = type;
-	job.item = item;
+	job.dark = cfg.dark;
+}
+static void fireJob(void)
+{
 	job.state = BUSY;
 	__dmb();
 	LightEvent_Signal(&jobWake);
+}
+static void startJob(JobType type, int item, u8 *data, size_t len) // data gehoert danach dem Auftrag
+{
+	prepJob(type);
+	job.preview = data;
+	job.previewLen = len;
+	if (type == JOB_SAVE) strcpy(job.base, saveBase);
+	job.item = item;
+	fireJob();
 }
 
 static const char *artFile[ART_KINDS] = { "cover", "hero", "logo" };
@@ -633,6 +669,16 @@ static void netWorker(void *arg)
 			net.pixels = png ? avatarFromImage((ImageSrc){ .data = png, .len = len }) : NULL;
 			free(png);
 		}
+		else if (net.type == NET_JUXTPIC) { // gross fuer oben, klein fuer die Kachel, hintereinander
+			size_t len;
+			u8 *png = juxtFace(net.posts[net.index].drawing, &len, &net.status);
+			const ImageSrc src = { .data = png, .len = len };
+			u16 *big = png ? paperFromImage(src, 320, 120, 512) : NULL, *small = big ? paperFromImage(src, 118, 44, 128) : NULL;
+			if (small && (net.pixels = malloc(PIC_BIG + PIC_SMALL))) { memcpy(net.pixels, big, PIC_BIG); memcpy((u8 *)net.pixels + PIC_BIG, small, PIC_SMALL); }
+			free(big);
+			free(small);
+			free(png);
+		}
 		else if (net.type == NET_PAIR) net.ok = pairRun(pairPin, &pairStop);
 		else for (size_t part = net.animated ? 192 * 1024 : 0; (net.data = sgdbFetch(net.url, part, &net.len, &net.status));) {
 			net.pixels = net.kind == ART_COVER && !net.wide ? thumbFromMemory(net.data, net.len, 112, 112, false)
@@ -679,7 +725,7 @@ enum { SMALL, NORMAL, TITLE };
 static C2D_TextBuf textBuf, measureBuf; // measureBuf nur zum Ausmessen
 static u32 frame;
 
-typedef enum { MODE_GRID, MODE_MOVE, MODE_MENU, MODE_PICK, MODE_LIST, MODE_CHAT } Mode;
+typedef enum { MODE_GRID, MODE_MOVE, MODE_MENU, MODE_PICK, MODE_LIST, MODE_CHAT, MODE_MUSIC, MODE_NOTES } Mode;
 typedef enum { PAGE_NEWS, PAGE_FRIENDS, PAGE_CHANNELS, PAGE_LOGIN, PAGE_SETTINGS, PAGE_THEMES, PAGE_FOLDERPICK, PAGE_SYMBOL, PAGE_KEYS, PAGE_PAIR, PAGE_QUICK, PAGE_SORT, PAGE_SEARCH, PAGE_YEAR, PAGE_HOME, PAGE_AWARDS, PAGE_UPDATE,
 	PAGE_LANG, PAGE_HELLO, PAGE_LOOK, PAGE_MII, PAGE_DONE } Page;
 #define ROWS 260
@@ -706,6 +752,9 @@ static struct {
 	const char *err;
 	char line[JUXT_LINES][120], topLine[JUXT_LINES][120];
 	C3D_Tex tex;
+	uint32_t *pic[JUXT_POSTS];     // Zeichnung: grosse und kleine Textur hintereinander
+	bool picAsked[JUXT_POSTS], hasPic;
+	C3D_Tex picBig, picSmall;
 } juxt;
 static bool playKnown;
 static char searchTerm[40];
@@ -713,6 +762,7 @@ static const char *runNext;        // .3dsx, die nach dem Beenden startet
 static bool leave;
 static const char *self;           // Pfad der laufenden .3dsx
 static void juxtShow(int i);
+static void juxtPic(int i);
 
 #define THEME_OWN 99
 static const struct { const char *name; u8 c[4][3]; } themes[] = { // Ecken: oben links, oben rechts, unten links, unten rechts
@@ -1278,7 +1328,7 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 		juxt.err = net.count ? NULL : juxtError(net.status);
 		juxt.next = osGetTime() + (net.count ? 300000 : 600000); // Pretendos Server schonen
 		if (net.count) {
-			for (int i = 0; i < JUXT_POSTS; i++) { free(juxt.face[i]); juxt.face[i] = NULL; juxt.asked[i] = false; }
+			for (int i = 0; i < JUXT_POSTS; i++) { free(juxt.face[i]); juxt.face[i] = NULL; juxt.asked[i] = false; free(juxt.pic[i]); juxt.pic[i] = NULL; juxt.picAsked[i] = false; }
 			memcpy(juxt.post, net.posts, sizeof juxt.post);
 			juxt.n = net.count;
 			juxtShow(0);
@@ -1291,6 +1341,11 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 			memcpy(juxt.tex.data, juxt.face[net.index], TILE * TILE * 4);
 			C3D_TexFlush(&juxt.tex);
 		}
+	} else if (net.type == NET_JUXTPIC) {
+		free(juxt.pic[net.index]);
+		juxt.pic[net.index] = net.pixels;
+		net.pixels = NULL;
+		if (net.index == juxt.cur) juxtPic(juxt.cur);
 	} else if (net.type == NET_FRIENDS) {
 		memcpy(friends, net.friends, sizeof friends);
 		friendCount = net.count;
@@ -1401,6 +1456,13 @@ static void nextNet(void)
 			if (now >= juxt.next && (!juxt.n || juxt.cur == juxt.n - 1)) { startNet(NET_JUXT); return; }
 			for (int k = 0; k < 2 && juxt.n; k++) { // das Mii dieses und des naechsten Posts
 				const int i = (juxt.cur + k) % juxt.n;
+				if (!juxt.picAsked[i] && juxt.post[i].drawing[0]) {
+					juxt.picAsked[i] = true;
+					net.index = i;
+					net.posts[i] = juxt.post[i];
+					startNet(NET_JUXTPIC);
+					return;
+				}
 				if (juxt.asked[i] || !juxt.post[i].face[0]) continue;
 				juxt.asked[i] = true;
 				net.index = i;
@@ -1435,6 +1497,7 @@ static void nextNet(void)
 }
 
 // ---------------------------------------------------------------- Fertige Auftraege uebernehmen
+static void musicDone(void), notesDone(void);
 static void finishJob(void) // laeuft nach C3D_FrameBegin, die GPU ist dann fertig
 {
 	if (job.state != DONE) return;
@@ -1477,7 +1540,9 @@ static void finishJob(void) // laeuft nach C3D_FrameBegin, die GPU ist dann fert
 			memcpy(themeTex.data, job.pixels, HERO_TW * HERO_TH * 2);
 			C3D_TexFlush(&themeTex);
 		}
-	} else if (job.type == JOB_LOOK) {
+	} else if (job.type >= JOB_ALBUMS && job.type <= JOB_ACOVER) musicDone();
+	else if (job.type >= JOB_NOTE) notesDone();
+	else if (job.type == JOB_LOOK) {
 		if (job.look[3]) lookUse(job.look, job.dark);
 	} else if (job.type == JOB_SAVE) {
 		refresh(job.item);
@@ -1507,9 +1572,11 @@ static void finishJob(void) // laeuft nach C3D_FrameBegin, die GPU ist dann fert
 	free(job.pixels);
 	free(job.logo);
 	free(job.preview);
+	free(job.ptr);
 	job.state = IDLE;
 }
 
+static bool musicJob(void), notesJob(void), penSaveJob(void);
 static int yearItem(void);
 static bool wantTile(int i)
 {
@@ -1526,6 +1593,7 @@ static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound,
 		saveData = NULL;
 		return;
 	}
+	if (penSaveJob()) return;
 	if (cfg.dark != lookDark && frame >= lookNext) { lookNext = frame + 120; startJob(JOB_LOOK, 0, NULL, 0); return; } // klappt es nicht, spaeter nochmal
 	if (cardTick()) return;
 	if (mode == MODE_PICK) { // Vorschau des gewaehlten Bilds oben
@@ -1547,9 +1615,10 @@ static void nextJob(void) // nach Wichtigkeit: Auswahl, Szene oben, Hover-Sound,
 		}
 		return;
 	}
+	if (musicJob() || notesJob()) return;
 	if (wantTheme) { wantTheme = false; startJob(JOB_THEME, THEME_ITEM, NULL, 0); return; }
 	if (mode == MODE_LIST && page.id == PAGE_YEAR) wantTile(yearItem());
-	if (mode == MODE_LIST || mode == MODE_CHAT) return;
+	if (mode >= MODE_LIST) return;
 	int focus = focusItem();
 	if (wantTile(focus)) return;
 	if (focus >= 0 && !sceneAsked && hoverTime >= SCENE_DELAY) {
@@ -1666,9 +1735,21 @@ static void juxtLine(const char *s, int top)
 	if (*n < JUXT_LINES) snprintf(top ? juxt.topLine[(*n)++] : juxt.line[(*n)++], 120, "%s", s);
 }
 
+static void juxtPic(int i) // Zeichnung auf die Texturen legen
+{
+	juxt.hasPic = juxt.pic[i] && juxt.picBig.data && juxt.picSmall.data;
+	if (!juxt.hasPic) return;
+	memcpy(juxt.picBig.data, juxt.pic[i], PIC_BIG);
+	memcpy(juxt.picSmall.data, (u8 *)juxt.pic[i] + PIC_BIG, PIC_SMALL);
+	C3D_TexFlush(&juxt.picBig);
+	C3D_TexFlush(&juxt.picSmall);
+}
+
 static void juxtShow(int i)
 {
+	if (juxt.cur != i && juxt.pic[juxt.cur]) { free(juxt.pic[juxt.cur]); juxt.pic[juxt.cur] = NULL; juxt.picAsked[juxt.cur] = false; } // 160 KB je Bild, nur dieses und das naechste behalten
 	juxt.cur = i;
+	juxtPic(i);
 	juxt.lines = juxt.topLines = juxt.wait = 0;
 	juxt.y = -36;
 	wrapWords(juxt.post[i].text, cfg.rows == 3 ? 74 : 116, SMALL, juxtLine, 0);
@@ -1686,7 +1767,7 @@ static void juxtTick(void) // reinlaufen, kurz stehen, durchscrollen, rauslaufen
 	if (juxt.y < 0) juxt.y = fminf(0, juxt.y + 1.5f);
 	else if (juxt.y < end && juxt.wait >= 100) juxt.y = fminf(end, juxt.y + 0.2f);
 	else if (juxt.wait < (end > 0 ? 260 : 330)) juxt.wait++;
-	else if ((juxt.y += 1.5f) > juxt.lines * 12 + 14) juxtShow((juxt.cur + 1) % juxt.n);
+	else if ((juxt.y += 1.5f) > (juxt.hasPic ? 44 : juxt.lines * 12 + 14)) juxtShow((juxt.cur + 1) % juxt.n);
 }
 
 // 3D: layer(d) rueckt alles Folgende nach vorn (d > 0) oder hinten. Bei Regler auf 0 aendert sich nichts.
@@ -1829,6 +1910,12 @@ static void clockText(char *buf, size_t cap, const char *fmt)
 static float ease(float t) { t = 1 - fmaxf(0, fminf(1, t)); return 1 - t * t * t; }             // schnell los, sanft ankommen
 static float easeBack(float t) { t = fmaxf(0, fminf(1, t)) - 1; return 1 + 2.4f * t * t * t + 1.4f * t * t; } // schwingt etwas ueber
 
+static bool makeTex(C3D_Tex *t, int w, int h, GPU_TEXCOLOR f);
+static void footer(char key, const char *label, float x);
+static void toggleMusic(void);
+#include "ui_music.c"
+#include "ui_notes.c"
+
 static void drawScene(const Scene *s, float alpha, float k)
 {
 	const Player *p = playing(s->item, ART_HERO);
@@ -1857,16 +1944,44 @@ static void drawLaunchTop(void)
 	sprite(slotCard ? sheet_cartB_idx : sheet_frameB_idx, 200, y, k, 1);
 }
 
+static void drawToast(bool first)
+{
+	char buf[64];
+	const char *msg = toastTime > 0 ? toast : NULL;
+	if (!msg && net.state == BUSY && net.type == NET_AUTO) {
+		snprintf(buf, sizeof buf, T("SteamGridDB: %d / %d Spiele"), autoDone, gameCount + cardIn);
+		msg = buf;
+	}
+	if (!msg && net.state == BUSY && net.type == NET_ANIM) {
+		snprintf(buf, sizeof buf, "Animation %s: %d %%", anim.step ? "umwandeln" : "laden", anim.percent);
+		msg = buf;
+	}
+	if (first && toastTime > 0) toastTime--;
+	layer(7);
+	static int msgTime;
+	if (first) msgTime = msg ? msgTime + 1 : 0;
+	if (msg) {
+		C2D_ViewTranslate(0, -34 * (1 - fminf(easeBack(msgTime / 14.0f), msg == toast ? ease(toastTime / 10.0f) : 1)));
+		float w = textWidth(msg, NORMAL) + 8;
+		w = fminf(w, 368);
+		C2D_DrawRectSolid(200 - w / 2, 38, 0, w, 24, NIGHT);
+		C2D_DrawCircleSolid(200 - w / 2, 50, 0, 12, NIGHT);
+		C2D_DrawCircleSolid(200 + w / 2, 50, 0, 12, NIGHT);
+		text(msg, 200, 50, NORMAL, 360, 1, C2D_Color32(255, 255, 255, 255));
+	}
+}
+
 static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animationen weiter
 {
 	const Scene *s = &scenes[cur];
 	char buf[64];
 	int focus = mode == MODE_PICK ? pick.item : focusItem();
 	CellKind kind = inDock() || mode >= MODE_PICK ? CELL_TITLE : cells[sel].kind;
-	const char *track = audioTrackName();
+	const char *track = songTitle();
 	if (first) juxtTick();
+	if (mode == MODE_MUSIC) { drawMusicTop(first); drawToast(first); return; }
 	if (first) sceneFade = fminf(1, sceneFade + 0.05f);
-	const bool plain = mode == MODE_LIST || mode == MODE_CHAT;
+	const bool plain = mode >= MODE_LIST;
 	layer(0);
 	if (plain || ease(sceneFade) < 1) backdrop(400); // sonst deckt drawScene alles ab
 	if (!plain) {
@@ -1887,6 +2002,7 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 	float pop = 1 - powf(0.82f, hoverTime + 1);
 	if (mode == MODE_CHAT) drawChatTop();
 	else if (mode == MODE_LIST) drawPageTop();
+	else if (mode == MODE_NOTES) drawNotesTop();
 	else if (focus >= 0) {
 		if (s->hasLogo && s->item == focus) {
 			const float k = 0.86f + 0.14f * easeBack(sceneFade);
@@ -1916,9 +2032,16 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 			snprintf(buf, sizeof buf, T("%d von %d Erfolgen"), awardCount[listIndex(focus)].done, awardCount[listIndex(focus)].count);
 			pill(buf, playKnown ? 188 : 212);
 		}
+	} else if (kind == CELL_NOTE) {
+		const int n = noteFind(cells[sel].item);
+		if (n >= 0) {
+			sprite(sheet_cardW_idx, 200, 104, 2.05f, 1);
+			noteFace(&notes[n], 200, 104, 2.05f, true, true);
+		}
 	} else if (kind == CELL_MUSIC) {
 		sprite(sheet_cardB_idx, 200, 88, 1.1f, 1);
-		sprite(sheet_disc_idx, 200, 88, 82 / 56.0f, 1);
+		if (audioOwn()) coverDraw(mu.album, 200, 88, 82, 1, 1);
+		else sprite(sheet_disc_idx, 200, 88, 82 / 56.0f, 1);
 		sprite(sheet_frameB_idx, 200, 88, 1.1f, 1);
 		text(track ? track : T("Kein Ton"), 200, 156, NORMAL, 340, 1, INK);
 	} else if (kind == CELL_JUXT) {
@@ -1927,7 +2050,11 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 			juxtFaceAt(50, 72, 48);
 			text(p->name, 84, 62, NORMAL, 290, 0, INK);
 			text(p->game[0] ? p->game : "Juxt", 84, 81, SMALL, 290, 0, SOFT);
-			for (int i = 0; i < juxt.topLines && i < 5; i++) text(i == 4 && juxt.topLines > 5 ? "..." : juxt.topLine[i], 30, 114 + i * 18, NORMAL, 344, 0, INK);
+			if (juxt.hasPic) {
+				const Tex3DS_SubTexture sub = { 320, 120, 0, 1, 320 / 512.0f, 1 - 120 / 128.0f };
+				paperSheet(72, 94, 256, 96, C2D_Color32(255, 255, 255, 255));
+				image((C2D_Image){ &juxt.picBig, &sub }, 72, 94, 0.8f, 1);
+			} else for (int i = 0; i < juxt.topLines && i < 5; i++) text(i == 4 && juxt.topLines > 5 ? "..." : juxt.topLine[i], 30, 114 + i * 18, NORMAL, 344, 0, INK);
 		} else {
 			headline("Juxt", 104);
 			text(juxt.err ? juxt.err : T("Posts werden geladen ..."), 200, 136, NORMAL, 340, 1, SOFT);
@@ -1963,28 +2090,7 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 	if (setup != 1) sprite(mode == MODE_GRID ? sheet_keyX_idx : sheet_keyB_idx, 313, 221, 1, 1);
 	text(setup == 1 ? "" : mode == MODE_GRID ? T("Menü") : mode == MODE_MOVE ? T("Fertig") : T("Zurück"), 324, 221, SMALL, 70, 0, SOFT);
 
-	const char *msg = toastTime > 0 ? toast : NULL;
-	if (!msg && net.state == BUSY && net.type == NET_AUTO) {
-		snprintf(buf, sizeof buf, T("SteamGridDB: %d / %d Spiele"), autoDone, gameCount + cardIn);
-		msg = buf;
-	}
-	if (!msg && net.state == BUSY && net.type == NET_ANIM) {
-		snprintf(buf, sizeof buf, "Animation %s: %d %%", anim.step ? "umwandeln" : "laden", anim.percent);
-		msg = buf;
-	}
-	if (first && toastTime > 0) toastTime--;
-	layer(7);
-	static int msgTime;
-	if (first) msgTime = msg ? msgTime + 1 : 0;
-	if (msg) {
-		C2D_ViewTranslate(0, -34 * (1 - fminf(easeBack(msgTime / 14.0f), msg == toast ? ease(toastTime / 10.0f) : 1)));
-		float w = textWidth(msg, NORMAL) + 8;
-		w = fminf(w, 368);
-		C2D_DrawRectSolid(200 - w / 2, 38, 0, w, 24, NIGHT);
-		C2D_DrawCircleSolid(200 - w / 2, 50, 0, 12, NIGHT);
-		C2D_DrawCircleSolid(200 + w / 2, 50, 0, 12, NIGHT);
-		text(msg, 200, 50, NORMAL, 360, 1, C2D_Color32(255, 255, 255, 255));
-	}
+	drawToast(first);
 }
 
 // --- Unten: Panel mit Kacheln, Dock, Menue und Bildauswahl
@@ -2014,6 +2120,7 @@ static void drawCell(int i, float x, float y, float k)
 		}
 	} else if (c->kind == CELL_CLOCK) sprite(sheet_clockbg_idx, cx, cy, k, 1);
 	else if (c->kind == CELL_FOLDER) folderFace(c->item, cx, cy, face, huge);
+	else if (c->kind == CELL_NOTE && noteFind(c->item) >= 0) noteFace(&notes[noteFind(c->item)], cx, cy, huge ? kc * 74 / 56 : k, wide, false);
 	if (c->kind == CELL_PICTURE) {
 		Slot *t = findSlot(c->item);
 		if (t && !t->custom) sprite(sheet_plus_idx, cx, cy, k, 1);
@@ -2033,11 +2140,11 @@ static void drawCell(int i, float x, float y, float k)
 			text(T("Such dir was aus!"), cx, cy + 9 * z, SMALL, 120 * z, 1, SOFT);
 		}
 	} else if (c->kind == CELL_MUSIC) {
-		const char *track = audioTrackName();
+		const char *track = songTitle();
 		const bool play = track && !audioPaused();
 		const float dx = compact ? x + 21 : x + 31 * z, dz = compact ? 0.5f : 0.75f * z;
 		sprite(sheet_cardT_idx, dx, cy, dz, 1);
-		sprite(sheet_disc_idx, dx, cy, dz, 1);
+		if (audioOwn()) coverDraw(mu.album, dx, cy, 56 * dz, 1, 1); else sprite(sheet_disc_idx, dx, cy, dz, 1);
 		sprite(sheet_frameT_idx, dx, cy, dz, 1);
 		if (compact) {
 			sprite(sheet_button_idx, x + 62, cy, 1, 1);
@@ -2067,7 +2174,12 @@ static void drawCell(int i, float x, float y, float k)
 		}
 		if (!juxt.n) text(juxt.err ? juxt.err : T("Lädt ..."), cx, compact ? cy : cy + 8 * z, SMALL, compact ? 76 : 118 * z, 1, INK);
 		const float first = compact ? -12 : 1, top = compact ? -19 : -8, end = compact ? 17 : 30;
-		for (int l = 0; l < juxt.lines && juxt.n; l++) { // Zeilen blenden am Rand vom Feld ein und aus
+		if (juxt.n && juxt.hasPic) { // Zeichnung rollt wie der Text herein und hinaus
+			const float s = compact ? 76 / 118.0f : 0.86f * z, a = fmaxf(0, 1 - fabsf(juxt.y) / (juxt.y < 0 ? 20 : 26)), py = cy + (compact ? 0 : 11 * z) - juxt.y * 0.5f * z;
+			const Tex3DS_SubTexture sub = { 118, 44, 0, 1, 118 / 128.0f, 1 - 44 / 128.0f };
+			C2D_DrawRectSolid(cx - 60 * s, py - 23 * s, 0, 120 * s, 46 * s, C2D_Color32(120, 112, 170, 60 * a));
+			image((C2D_Image){ &juxt.picSmall, &sub }, cx - 59 * s, py - 22 * s, s, a);
+		} else for (int l = 0; l < juxt.lines && juxt.n; l++) { // Zeilen blenden am Rand vom Feld ein und aus
 			const float ly = first + l * 12 - juxt.y, a = fminf(1, fminf((ly - top) / 7, (end - ly) / 6));
 			if (a > 0) text(juxt.line[l], x + (compact ? 7 : 9 * z), cy + ly * zoom, SMALL, compact ? 76 : 118 * z, 0, (INK & 0xFFFFFF) | (u32)(255 * a) << 24);
 		}
@@ -2143,8 +2255,8 @@ static void drawGrid(void)
 }
 
 // Menue
-typedef enum { ACT_COVER, ACT_HERO, ACT_LOGO, ACT_MOVE, ACT_RESET, ACT_REMOVE, ACT_ADD, ACT_NEW, ACT_FOLDER, ACT_OUT, ACT_RENAME, ACT_SYMBOL, ACT_NEWFOLDER, ACT_SETTINGS, ACT_AWARDS } Action;
-static struct { int n, sel; float open; struct { const char *label; Action act; int arg; } e[9]; } menu;
+typedef enum { ACT_COVER, ACT_HERO, ACT_LOGO, ACT_MOVE, ACT_RESET, ACT_REMOVE, ACT_ADD, ACT_NEW, ACT_FOLDER, ACT_OUT, ACT_RENAME, ACT_SYMBOL, ACT_NEWFOLDER, ACT_SETTINGS, ACT_AWARDS, ACT_NOTES } Action;
+static struct { int n, sel; float open; struct { const char *label; Action act; int arg; } e[10]; } menu;
 
 static void entry(const char *label, Action act, int arg)
 {
@@ -2174,6 +2286,7 @@ static void openMenu(void)
 		entry(T("Logo ändern"), ACT_LOGO, 0);
 		if (!dock && kind == CELL_TITLE) entry(view ? T("Aus dem Ordner nehmen") : T("In einen Ordner legen"), view ? ACT_OUT : ACT_FOLDER, focus);
 	}
+	if (kind == CELL_TITLE && !dock) entry(T("Notizen dazu"), ACT_NOTES, focus);
 	if (kind == CELL_RESUME && hasAwards(focus)) entry(T("Erfolge ansehen"), ACT_AWARDS, focus);
 	if (!dock) entry(T("Verschieben"), ACT_MOVE, 0);
 	if (game) entry(T("Bilder zurücksetzen"), ACT_RESET, 0);
@@ -2191,7 +2304,7 @@ static void openWidgetMenu(void)
 	for (int k = CELL_RESUME; k <= CELL_CARD; k++) if (!hasCell(k, -1)) entry(T(widgetInfo[k].label), ACT_NEW, -k);
 }
 
-static int menuStep(void) { return menu.n > 8 ? 23 : 26; } // neun Zeilen passen nur enger
+static int menuStep(void) { return menu.n > 9 ? 21 : menu.n > 8 ? 23 : 26; } // viele Zeilen passen nur enger
 static float menuTop(void) { return 120 - menu.n * menuStep() / 2.0f; }
 
 static void drawMenu(void)
@@ -2297,6 +2410,8 @@ static void drawBottom(void)
 	if (mode == MODE_PICK) drawPicker();
 	else if (mode == MODE_LIST) drawPage();
 	else if (mode == MODE_CHAT) drawChatBottom();
+	else if (mode == MODE_MUSIC) drawMusicBottom();
+	else if (mode == MODE_NOTES) drawNotes();
 	else drawGrid();
 	C2D_ViewReset();
 	if (e < 1) C2D_DrawRectSolid(0, 0, 0, 320, 240, lookDark ? C2D_Color32(32, 32, 42, (u8)(235 * (1 - e))) : C2D_Color32(243, 243, 248, (u8)(235 * (1 - e))));
@@ -2322,16 +2437,10 @@ static void blankScreen(bool name)
 static void loadingScreen(void) { blankScreen(true); } // nur beim allerersten Start, oder wenn viele Spiele dazugekommen sind
 
 // ---------------------------------------------------------------- Eingabe
-static int homeIn;                 // so viele Bilder bis zum Sprung ins HOME-Menue, 0: keiner
-static void launchApplet(NS_APPID id) // ueber das HOME-Menue: direkt gestartet haben die Spielnotizen den 3DS abstuerzen lassen
+static void launchApplet(NS_APPID id)
 {
-	char msg[160];
-	if (!homeMenuUp()) { say(T("Geht nur, wenn das HOME-Menü läuft")); return; }
-	for (int i = gameCount; i < PICTURE0; i++) if (items[i].applet == id) {
-		snprintf(msg, sizeof msg, T("Im HOME-Menü antippen: %s"), items[i].name);
-		say(msg);
-		homeIn = 90;
-	}
+	aptLaunchSystemApplet(id, NULL, 0, 0);
+	hoverTime = 0;
 }
 
 static void startAuto(void)
@@ -3308,7 +3417,8 @@ static void activate(void)
 	int i = focusItem();
 	CellKind kind = inDock() ? CELL_TITLE : cells[sel].kind;
 	audioTick(true);
-	if (kind == CELL_MUSIC) { toggleMusic(); return; }
+	if (kind == CELL_MUSIC) { openMusic(); return; }
+	if (kind == CELL_NOTE) { openNotes("", cells[sel].item); return; }
 	if (kind == CELL_JUXT) { if (juxt.n) juxtShow((juxt.cur + 1) % juxt.n); return; }
 	if (i < 0) return;
 	audioStopHover();
@@ -3316,6 +3426,7 @@ static void activate(void)
 	else if (items[i].kind == ITEM_TITLE) { launchItem = i; launchTime = 0; saveLast(i); }
 	else if (items[i].kind == ITEM_FOLDER) openFolder(i);
 	else if (items[i].kind == ITEM_CARD) say(T("Steck erst eine Spielkarte ein"));
+	else if (items[i].applet == APPID_GAME_NOTES) openNotes("", 0);
 	else if (items[i].applet == APPID_FRIENDS_LIST) openPage(PAGE_FRIENDS);
 	else if (items[i].applet == APPID_NOTIFICATIONS) openPage(PAGE_NEWS);
 	else launchApplet(items[i].applet);
@@ -3379,6 +3490,7 @@ static void runMenu(void)
 	case ACT_NEWFOLDER: newFolder(-1); break;
 	case ACT_SETTINGS: openPage(PAGE_SETTINGS); break;
 	case ACT_AWARDS: openPageArg(PAGE_AWARDS, arg); break;
+	case ACT_NOTES: openNotes(items[arg].dir, 0); break;
 	case ACT_ADD:
 		openWidgetMenu();
 		break;
@@ -3557,7 +3669,7 @@ static void gridTouch(u32 down, u32 held, u32 up)
 		const float z = cellZoom(&cells[hit]), px = (x + scroll - cellX(&cells[hit])) / z;
 		if (px >= 60 && px <= 93 && y > cellY(&cells[hit]) + 38 * z) { // Knopf direkt bedienen
 			selectCell(hit);
-			toggleMusic();
+			playPause();
 			return;
 		}
 	}
@@ -3636,12 +3748,17 @@ static void input(void)
 	case MODE_PICK: pickInput(rep, down, up); break;
 	case MODE_LIST: pageInput(rep, down, up); break;
 	case MODE_CHAT: chatInput(rep, down, up); break;
+	case MODE_MUSIC: musicInput(rep, down, up); break;
+	case MODE_NOTES: notesInput(rep, down, up); break;
 	}
 }
 
 static void background(unsigned tick) // laeuft alle 300 ms neben der Oberflaeche
 {
 	cardSlot = cardInserted();
+	u8 open = 1;
+	if (audioOwn()) lidClosed = R_SUCCEEDED(PTMU_GetShellState(&open)) && !open;
+	else lidClosed = false;
 	if (tick % 4 == 0) {
 		u8 v;
 		u32 n;
@@ -3659,6 +3776,19 @@ static bool makeTex(C3D_Tex *t, int w, int h, GPU_TEXCOLOR f)
 	C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
 	C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE); // sonst mischt der Filter die gegenueberliegende Kante hinein
 	return true;
+}
+
+static bool sleepDark(void) // zugeklappt mit eigener Musik: Licht aus und nichts zeichnen. true: dieses Bild auslassen
+{
+	static bool dark;
+	const bool want = lidClosed && playingOwn();
+	if (want != dark && R_SUCCEEDED(gspLcdInit())) {
+		if (want) GSPLCD_PowerOffAllBacklights(); else GSPLCD_PowerOnAllBacklights();
+		gspLcdExit();
+		dark = want;
+	}
+	if (dark) svcSleepThread(100000000LL);
+	return dark;
 }
 
 int main(int argc, char **argv)
@@ -3685,6 +3815,7 @@ int main(int argc, char **argv)
 	english = cfg.lang < 0 ? system != CFG_LANGUAGE_DE : cfg.lang;
 	homeStep(1);
 	{ C2D_SpriteSheet first[4] = { 0 }; if (!lookLoad(first, cfg.dark)) svcBreak(USERBREAK_PANIC); lookUse(first, cfg.dark); }
+	if (!(extra = C2D_SpriteSheetLoad("romfs:/extra.t3x"))) svcBreak(USERBREAK_PANIC);
 	textBuf = C2D_TextBufNew(4096);
 	measureBuf = C2D_TextBufNew(512);
 	if (!textBuf || !measureBuf) svcBreak(USERBREAK_PANIC);
@@ -3694,8 +3825,8 @@ int main(int argc, char **argv)
 	fonts[TITLE] = C2D_FontLoad("romfs:/title.bcfnt");
 	hidSetRepeatParameters(18, 7);
 
-	static const char *dirs[] = { "sdmc:/3ds", ROOT, ROOT "/games", ROOT "/system", ROOT "/widgets", ROOT "/folders", ROOT "/miis" };
-	for (int i = 0; i < 7; i++) mkdir(dirs[i], 0777);
+	static const char *dirs[] = { "sdmc:/3ds", ROOT, ROOT "/games", ROOT "/system", ROOT "/widgets", ROOT "/folders", ROOT "/miis", ROOT "/notes", ROOT "/music" };
+	for (int i = 0; i < 9; i++) mkdir(dirs[i], 0777);
 	u16 name16[0x0E] = { 0 };
 	u8 name8[32] = { 0 };
 	if (R_SUCCEEDED(CFGU_GetConfigInfoBlk2(0x1C, 0x000A0000, name16)) && utf16_to_utf8(name8, name16, sizeof name8 - 1) > 0) memcpy(userName, name8, sizeof userName);
@@ -3705,6 +3836,7 @@ int main(int argc, char **argv)
 	homeStep(3);
 	if (cardInserted()) { Item it; if ((cardRead = cardLoad(&it))) items[CARD_ITEM] = it; else free(it.icon); }
 	loadLast();
+	notesLoad(ROOT "/notes/notes.txt");
 	loadLayout();
 	defaultNames();
 	netLog = ROOT "/netlog.txt";
@@ -3737,6 +3869,13 @@ int main(int argc, char **argv)
 	}
 	if (!ok) svcBreak(USERBREAK_PANIC);
 	makeTex(&awardTex, 64, 64, GPU_RGBA5551);
+	// Ohne diese hier laeuft alles andere trotzdem
+	(void)(makeTex(&juxt.picBig, 512, 128, GPU_RGB565) && makeTex(&juxt.picSmall, 128, 128, GPU_RGB565));
+	for (int i = 0; i < NOTE_TEX; i++) makeTex(&noteTex[i].tex, 256, 128, GPU_RGB565);
+	mu.texReady = true;
+	for (int i = 0; i < COVERS; i++) mu.texReady &= makeTex(&covers[i].big, TILE, TILE, GPU_RGBA8) && makeTex(&covers[i].small, TILE_SMALL, TILE_SMALL, GPU_RGBA8);
+	if ((mu.al = calloc(1, sizeof *mu.al))) mu.n = 1;
+	srand(svcGetSystemTick());
 
 	homeStep(4);
 	audioSetup(firstStart);
@@ -3776,9 +3915,7 @@ int main(int argc, char **argv)
 			toastTime = 420;
 			up.tell = false;
 		}
-		if (homeIn) {
-			if (!--homeIn) { aptJumpToHomeMenu(); toastTime = 0; }
-		} else if (launchItem < 0) {
+		if (launchItem < 0) {
 			input();
 			if (leave) break;
 		} else if (++launchTime > LAUNCH_FRAMES) {
@@ -3798,6 +3935,8 @@ int main(int argc, char **argv)
 		}
 		scroll += (scrollTarget - scroll) * 0.22f;
 		audioUpdate();
+		musicTick();
+		if (sleepDark()) { frame++; continue; }
 
 		const float depth = osGet3DSliderState();
 		if ((depth > 0) != gfxIs3D()) gfxSet3D(depth > 0);
@@ -3808,6 +3947,7 @@ int main(int argc, char **argv)
 		nextNet();
 		playTick();
 		awardTick();
+		penUpload();
 		C2D_TextBufClear(textBuf);
 		// Beim Start aus dem Hintergrund heraus aufblenden, vor einem Spiel ins Dunkle: Danach ist der Bildschirm kurz schwarz.
 		const float open = 1 - ease(frame / 26.0f), shut = launchItem < 0 ? 0 : ease((launchTime - 36) / 15.0f);
@@ -3843,6 +3983,9 @@ int main(int argc, char **argv)
 	threadFree(th);
 	if (job.state == BUSY && job.type == JOB_SAVE) artSave(job.base, job.preview, job.previewLen); // gleich nach dem Aussuchen beendet
 	if (saveData) artSave(saveBase, saveData, saveLen);
+	if (pen.on) closePen();
+	if (job.state == BUSY && job.type == JOB_NOTESAVE) penWrite(job.ptr, job.item);
+	for (int i = 0; i < 2; i++) if (penSave[i].px) penWrite(penSave[i].px, penSave[i].id);
 	if (R_SUCCEEDED(threadJoin(nt, 3000000000LL))) threadFree(nt); // haengt das Netzwerk, trotzdem beenden
 	audioExit();
 	C2D_Fini();

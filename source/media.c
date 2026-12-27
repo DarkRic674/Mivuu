@@ -526,3 +526,87 @@ bool pcmFromFile(const char *base, Pcm *out)
 	*out = (Pcm){ pcm, got, rate, ch };
 	return true;
 }
+
+// Album-Cover: die 128er Kachel mit runden Ecken, die 64er als runder Aufkleber fuer die Schallplatte. Dazu drei Farben fuer die Stimmung.
+uint32_t *albumCover(ImageSrc src, uint8_t color[3][3])
+{
+	enum { BINS = 12 };
+	static const uint8_t calm[3][3] = { { 128, 118, 214 }, { 96, 148, 226 }, { 206, 128, 206 } };
+	uint32_t *t = tileFromImage(src, false);
+	float bin[BINS][4] = { { 0 } }, all = 0;
+	if (!t) return NULL;
+	for (int y = 2; y < TILE; y += 4)
+		for (int x = 2; x < TILE; x += 4) {
+			const uint32_t c = t[morton(x, y, TILE)];
+			const float r = c >> 24, g = c >> 16 & 255, b = c >> 8 & 255, mx = hi(r, hi(g, b)), mn = lo(r, lo(g, b)), d = mx - mn;
+			all++;
+			if (d < 24) continue;
+			const float h = mx == r ? (g - b) / d : mx == g ? 2 + (b - r) / d : 4 + (r - g) / d, w = d / 255 * (d / mx);
+			const int i = (int)((h < 0 ? h + 6 : h) * BINS / 6) % BINS;
+			bin[i][0] += r * w; bin[i][1] += g * w; bin[i][2] += b * w; bin[i][3] += w;
+		}
+	for (int k = 0; k < 3; k++) {
+		int best = 0;
+		for (int i = 1; i < BINS; i++) if (bin[i][3] > bin[best][3]) best = i;
+		float *b = bin[best];
+		if (b[3] < all * 0.004f) memcpy(color[k], k ? color[k - 1] : calm[0], 3); // kaum Farbe im Bild
+		else for (int j = 0; j < 3; j++) color[k][j] = b[j] / b[3];
+		b[3] = 0;
+	}
+	if (color[0][0] == calm[0][0] && color[0][1] == calm[0][1]) memcpy(color, calm, 9);
+	for (int s = TILE; s >= TILE_SMALL; s /= 2) {
+		uint32_t *p = s == TILE ? t : t + TILE * TILE;
+		const float r = s == TILE ? 12 : TILE_SMALL / 2.0f - 0.5f, m = s / 2.0f;
+		for (int y = 0; y < s; y++)
+			for (int x = 0; x < s; x++) {
+				const float dx = hi(0, fabsf(x + 0.5f - m) - (m - r)), dy = hi(0, fabsf(y + 0.5f - m) - (m - r)), in = lo(1, hi(0, r + 0.5f - sqrtf(dx * dx + dy * dy)));
+				uint32_t *q = &p[morton(x, y, s)];
+				if (in < 1) *q = (*q & ~255u) | (uint32_t)((*q & 255) * in);
+			}
+	}
+	return t;
+}
+
+// Zeichnung oder anderes Bild als RGB565, in w x h eingepasst (Rand in Papierfarbe), Textur 256 x 128 oder 512 x 128
+uint16_t *paperFromImage(ImageSrc src, int w, int h, int tw)
+{
+	int iw, ih;
+	uint8_t *img = loadImage(src, &iw, &ih);
+	if (!img) return NULL;
+	uint16_t *out = calloc(tw * 128, 2);
+	const float step = hi((float)iw / w, (float)ih / h), ox = (iw - w * step) / 2, oy = (ih - h * step) / 2;
+	for (int y = 0; out && y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const float cx = ox + (x + 0.5f) * step, cy = oy + (y + 0.5f) * step;
+			Px p = { 255, 255, 255, 0 };
+			if (cx >= 0 && cy >= 0 && cx < iw && cy < ih) p = sample(img, iw, ih, cx, cy, step);
+			const float a = p.a / 255, white = 255 - p.a;
+			const int r = p.r * a + white, g = p.g * a + white, b = p.b * a + white;
+			out[morton(x, y, tw)] = (r >> 3) << 11 | (g >> 2) << 5 | b >> 3;
+		}
+	stbi_image_free(img);
+	return out;
+}
+
+uint8_t *paperPng(const uint16_t *px, int w, int h, int *len) // zeilenweise RGB565 -> PNG
+{
+	uint8_t *rgb = malloc(w * h * 3), *png = NULL;
+	if (!rgb) return NULL;
+	for (int i = 0; i < w * h; i++) {
+		const uint16_t c = px[i];
+		rgb[i * 3] = (c >> 11) * 255 / 31; rgb[i * 3 + 1] = (c >> 5 & 63) * 255 / 63; rgb[i * 3 + 2] = (c & 31) * 255 / 31;
+	}
+	png = stbi_write_png_to_mem(rgb, w * 3, w, h, 3, len);
+	free(rgb);
+	return png;
+}
+
+uint16_t *paperPixels(ImageSrc src, int w, int h) // zurueck in eine zeilenweise Zeichenflaeche, nur in genau dieser Groesse
+{
+	int iw, ih;
+	uint8_t *img = loadImage(src, &iw, &ih);
+	uint16_t *out = img && iw == w && ih == h ? malloc(w * h * 2) : NULL;
+	for (int i = 0; out && i < w * h; i++) out[i] = (img[i * 4] >> 3) << 11 | (img[i * 4 + 1] >> 2) << 5 | img[i * 4 + 2] >> 3;
+	stbi_image_free(img);
+	return out;
+}

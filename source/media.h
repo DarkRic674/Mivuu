@@ -33,6 +33,10 @@ uint16_t *heroFromImage(ImageSrc src);                        // 512x256 RGB565
 uint16_t *backdropFromTile(const uint32_t *tile);             // weich verlaufener Hintergrund aus einem Cover
 uint32_t *logoFromImage(ImageSrc src);                        // 256x128 RGBA8, eingepasst
 uint32_t *avatarFromImage(ImageSrc src);                     // AVATAR x AVATAR in TILE x TILE, unten kreisfoermig beschnitten
+uint32_t *albumCover(ImageSrc src, uint8_t color[3][3]);      // wie tileFromImage, 128er mit runden Ecken, 64er rund
+uint16_t *paperFromImage(ImageSrc src, int w, int h, int tw); // Zeichnung, RGB565-Textur mit Breite tw und Hoehe 128
+uint8_t *paperPng(const uint16_t *px, int w, int h, int *len);
+uint16_t *paperPixels(ImageSrc src, int w, int h);
 bool artSave(const char *base, const uint8_t *data, size_t len); // PNG/JPG passend ablegen, altes Bild ersetzen
 void artDelete(const char *base);
 extern void (*artBusy)(bool);                                // true, bevor Dateien ersetzt werden: offene Animationen schliessen

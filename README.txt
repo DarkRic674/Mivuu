@@ -1,4 +1,4 @@
-MIVUU - Version 3
+MIVUU - Version 4
 Launcher für Old und New 3DS mit Luma3DS            (English: README-English.txt)
 
 INSTALLIEREN
@@ -61,17 +61,30 @@ X > Einstellungen > "Autostart und HOME-Taste" > Einschalten, dann den 3DS neu s
 - Normal bleibt HOME bei Spielen mit eigenem Luma-Plugin (Cheats), bei DS-Spielen und auf dem
   Old 3DS bei großen Spielen, für die der 3DS neu startet (zum Beispiel Smash Bros.).
 - In Mivuu selbst führt HOME ins normale HOME-Menü.
-- Spielnotizen, Browser und die anderen Original-Apps öffnen sich über das HOME-Menü: Mivuu springt dorthin und sagt, was du
-  antippen musst.
 Was Mivuu dafür ändert: Es sichert deine boot.3dsx als 3ds/Mivuu/boot-original.3dsx, legt sich
 selbst als boot.3dsx ab und stellt in luma/config.ini autoboot_mode und plugin_loader_enabled um.
 "Ausschalten" macht alles rückgängig. Der Homebrew Launcher ist über START erreichbar.
 Startet etwas nicht mehr: beim Einschalten SELECT halten, in Lumas Menü "Hbmenu autoboot" auf Off
 stellen und START drücken.
 
-MUSIK
-Homescreen und Einrichtung haben feste Musik. Ausschalten: das Widget "Musik" antippen. Das bleibt auch nach dem
-Neustart so. Jedes Spiel kann einen eigenen Hover-Sound haben, siehe EIGENE DATEIEN.
+MUSIK-PLAYER
+Das Widget "Musik" auswählen und noch einmal antippen: Der ganze Bildschirm wird zum Player. B führt zurück.
+Eigene Musik: Lege je Album einen Ordner in 3ds/Mivuu/music/ auf der SD-Karte an, zum Beispiel music/Undertale/.
+- Geht mit mp3, ogg, flac und wav. Namen, Interpret und Cover liest Mivuu aus den Dateien.
+- Fehlt das Cover: ein Bild als cover.png oder cover.jpg in den Ordner legen.
+- Beim ersten Öffnen liest Mivuu alles ein und merkt es sich in mivuu.txt. Bei großen Alben dauert das einen Moment.
+Tasten: A abspielen, L / R vorheriger und nächster Song, START Pause, Y mischen, X wiederholen (Album, ein Song, aus).
+Auf der Leiste mit den Balken kannst du mit dem Stift vor- und zurückspringen.
+Klappst du den 3DS zu, spielt deine Musik weiter und die Bildschirme gehen aus. Das braucht Akku, weil er dabei wach bleibt:
+drück Pause, wenn er schlafen soll. Startest du ein Spiel, hört die Musik auf.
+Die eingebaute Musik schaltest du mit dem kleinen Pausenknopf auf dem Widget aus, das bleibt auch nach dem Neustart so.
+Jedes Spiel kann einen eigenen Hover-Sound haben, siehe EIGENE DATEIEN.
+
+NOTUU
+Deine Notizen, ganz links unten im Dock. "Schreiben" für Text, "Zeichnen" für Bilder mit dem Stift.
+- Y heftet eine Notiz als Kachel auf den Homescreen, nochmal Y macht sie kleiner, dann nimmt es sie wieder weg.
+- X auf einem Spiel > "Notizen dazu" zeigt nur die Notizen zu diesem Spiel.
+- Beim Zeichnen: X Radierer, Y rückgängig, START alles weg, B speichert und schließt.
 
 SPIELKARTE
 Die blau-violette Kachel in Form einer Spielkarte ist der Steckplatz. Karte rein: das Spiel erscheint dort. Karte
@@ -142,11 +155,13 @@ eine Obergrenze: Bei sehr viel gespielter Zeit kann das Aktivitätsprotokoll meh
 
 JUXT-WIDGET
 "+ Neu" oben links > "Juxt-Posts". Zeigt zufällige öffentliche Posts aus Pretendos Juxtaverse, ohne
-Anmeldung und ohne Spoiler. A springt zum nächsten Post, oben steht der ganze Text. Neue Posts holt
+Anmeldung und ohne Spoiler. A springt zum nächsten Post, oben steht der ganze Text. Zeichnungen siehst du als Bild. Neue Posts holt
 es höchstens alle 5 Minuten. Zeigt es "Zugriff blockiert", lässt Juxt Mivuu gerade nicht rein.
 
 EIGENE DATEIEN in 3ds/Mivuu/
 games.txt                 welcher Ordner zu welchem Spiel gehört
+music/<Album>/            deine Musik, siehe MUSIK-PLAYER
+notes/                    Notuu: notes.txt und die Zeichnungen als .png
 games/<Title-ID>/         cover.png, hero.png, logo.png (auch .jpg, animiert dazu .anim), hover.wav oder .mp3, name.txt
 system/...                das Gleiche fürs Dock (notes, friends, notifications, browser, miiverse)
 news.txt, friends.txt     eigene Mitteilungen und Freunde, eine Zeile pro Eintrag

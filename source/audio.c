@@ -1,11 +1,12 @@
 #include "audio.h"
+#include "songs.h"
 #include <3ds.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
-enum { CH_LEFT, CH_RIGHT, CH_HOVER, CH_TICK };
+enum { CH_LEFT, CH_RIGHT, CH_HOVER, CH_TICK, CH_OWN };
 
 // Fest eingebaut: Homescreen und Einrichtung, im Format des Soundchips (DSP-ADPCM). Er dekodiert und wiederholt selbst, das
 // kostet keine Rechenzeit: MP3 in Software hat den Old 3DS ausgebremst. Kopf: Rate, Werte je Kanal, dann je Kanal 32 Byte Koeffizienten und Daten.
@@ -22,6 +23,26 @@ static ndspAdpcmData musicStart[2];
 static u8 *songMem;
 static s16 *hoverMem, *tickMem;
 static float musicVol = 0.7f;
+static volatile int songValues, songRateNow; // der eingebauten Musik, fuer die Anzeige
+
+static s16 homeCoef[16];
+
+// Eigene Musik: ein Thread dekodiert ein paar Bloecke voraus, der Soundchip spielt sie ab.
+#define OWN_BUFS 12
+#define OWN_FRAMES 2048
+static struct {
+	Thread thread;
+	LightEvent wake;
+	LightLock lock;
+	char path[300];
+	volatile int want, now;        // Nummer des gewuenschten und des laufenden Songs, 0: keiner
+	volatile bool ended, failed;
+	volatile float seek, length, base; // base: Sekunde, mit der der erste Block nach dem Springen anfaengt
+	volatile int rate;
+	ndspWaveBuf buf[OWN_BUFS];
+	u32 first[OWN_BUFS];           // Wert, mit dem der Block anfaengt, ab base gezaehlt
+	s16 *mem;
+} own;
 
 void audioLock(bool on) { if (on) LightLock_Lock(&linear); else LightLock_Unlock(&linear); }
 
@@ -35,7 +56,8 @@ static void dspFrame(void *arg) // zwischen zwei Bloecken des Soundchips: so sta
 {
 	if (!apply) return;
 	apply = false;
-	for (int c = 0; c < 2; c++) ndspChnSetPaused(CH_LEFT + c, paused);
+	for (int c = 0; c < 2; c++) ndspChnSetPaused(CH_LEFT + c, paused || own.want);
+	ndspChnSetPaused(CH_OWN, paused);
 }
 
 static bool songLoad(int song)
@@ -72,6 +94,7 @@ static bool songLoad(int song)
 		ndspChnSetRate(ch, head[0]);
 		ndspChnSetFormat(ch, NDSP_FORMAT_MONO_ADPCM);
 		ndspChnSetAdpcmCoefs(ch, coef[c]);
+		if (!c) memcpy(homeCoef, coef[c], sizeof homeCoef);
 		setVol(ch, musicVol);
 		memset(b, 0, sizeof *b);
 		musicStart[c] = (ndspAdpcmData){ .index = songMem[c * bytes] };
@@ -81,12 +104,15 @@ static bool songLoad(int song)
 		b->adpcm_data = &musicStart[c];
 		ndspChnWaveBufAdd(ch, b);
 	}
+	songValues = head[1];
+	songRateNow = head[0];
 	apply = true;
 	return true;
 }
 
 static void songFree(void)
 {
+	songValues = 0;
 	for (int c = 0; c < 2; c++) ndspChnWaveBufClear(CH_LEFT + c);
 	svcSleepThread(20000000); // der Soundchip liest sonst noch daraus
 	audioLock(true);
@@ -103,6 +129,178 @@ static void musicThread(void *arg)
 		while (!quit && inSetup == song) LightEvent_Wait(&wake);
 		songFree();
 	}
+}
+
+static void ownThread(void *arg)
+{
+	Song *song = NULL;
+	bool end = false;
+	u32 at = 0;
+	int next = 0;
+	while (!quit) {
+		if (own.want != own.now) { // anderer Song oder Schluss
+			char path[sizeof own.path];
+			LightLock_Lock(&own.lock);
+			const int n = own.want;
+			strcpy(path, own.path);
+			LightLock_Unlock(&own.lock);
+			ndspChnWaveBufClear(CH_OWN);
+			songClose(song);
+			song = NULL;
+			for (int i = 0; i < OWN_BUFS; i++) own.buf[i].status = NDSP_WBUF_FREE;
+			own.base = at = next = 0;
+			end = false;
+			own.length = 0;
+			if (n) {
+				if ((song = songOpen(path))) {
+					ndspChnReset(CH_OWN);
+					ndspChnSetPaused(CH_OWN, paused);
+					ndspChnSetInterp(CH_OWN, NDSP_INTERP_POLYPHASE);
+					ndspChnSetRate(CH_OWN, own.rate = songRate(song));
+					ndspChnSetFormat(CH_OWN, NDSP_FORMAT_STEREO_PCM16);
+					setVol(CH_OWN, musicVol);
+					own.length = songLength(song);
+				} else own.failed = true;
+			}
+			own.now = n;
+			apply = true;
+		}
+		if (song && own.seek >= 0) {
+			const float to = own.seek;
+			own.seek = -1;
+			ndspChnWaveBufClear(CH_OWN);
+			for (int i = 0; i < OWN_BUFS; i++) own.buf[i].status = NDSP_WBUF_FREE;
+			songSeek(song, to);
+			at = next = 0;
+			end = false;
+			own.base = to;
+		}
+		bool busy = false;
+		for (int i = 0; song && i < OWN_BUFS && own.want == own.now && own.seek < 0; i++) {
+			ndspWaveBuf *b = &own.buf[next];
+			if (end || (b->status != NDSP_WBUF_FREE && b->status != NDSP_WBUF_DONE)) break;
+			s16 *mem = own.mem + next * OWN_FRAMES * 2;
+			const size_t n = songRead(song, mem, OWN_FRAMES);
+			end = n < OWN_FRAMES;
+			if (!n) break;
+			DSP_FlushDataCache(mem, n * 4);
+			memset(b, 0, sizeof *b);
+			b->data_vaddr = mem;
+			b->nsamples = n;
+			own.first[next] = at;
+			at += n;
+			ndspChnWaveBufAdd(CH_OWN, b);
+			next = (next + 1) % OWN_BUFS;
+		}
+		for (int i = 0; i < OWN_BUFS; i++) busy |= own.buf[i].status == NDSP_WBUF_QUEUED || own.buf[i].status == NDSP_WBUF_PLAYING;
+		if (song && end && !busy) { own.ended = true; songClose(song); song = NULL; }
+		LightEvent_WaitTimeout(&own.wake, song ? 30000000LL : 1000000000LL);
+	}
+	ndspChnWaveBufClear(CH_OWN);
+	songClose(song);
+}
+
+bool audioPlay(const char *path) // NULL: Schluss mit eigener Musik, die eingebaute laeuft weiter
+{
+	static int count;
+	if (!ready) return false;
+	if (!own.thread) {
+		if (!path) return true;
+		audioLock(true);
+		own.mem = linearAlloc(OWN_BUFS * OWN_FRAMES * 4);
+		audioLock(false);
+		if (!own.mem) return false;
+		LightEvent_Init(&own.wake, RESET_ONESHOT);
+		LightLock_Init(&own.lock);
+		own.seek = -1;
+		s32 prio = 0x30;
+		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+		if (!(own.thread = threadCreate(ownThread, NULL, 96 * 1024, prio - 1, -2, false))) { // kurze Haeppchen, dafuer vor der Oberflaeche: sonst stockt der Ton
+			audioLock(true);
+			linearFree(own.mem);
+			audioLock(false);
+			return false;
+		}
+	}
+	LightLock_Lock(&own.lock);
+	snprintf(own.path, sizeof own.path, "%s", path ? path : "");
+	own.ended = own.failed = false;
+	own.seek = -1;
+	own.want = path ? ++count : 0;
+	LightLock_Unlock(&own.lock);
+	apply = true;
+	LightEvent_Signal(&own.wake);
+	return true;
+}
+
+bool audioOwn(void) { return own.want; }
+int audioOwnEnd(void) // 1: zu Ende, -1: nicht abspielbar; nur einmal gemeldet
+{
+	const int r = own.failed ? -1 : own.ended ? 1 : 0;
+	if (r) own.failed = own.ended = false;
+	return r;
+}
+
+static float ownTime(void)
+{
+	if (own.want != own.now || own.seek >= 0) return own.seek >= 0 ? own.seek : 0;
+	for (int i = 0; i < OWN_BUFS; i++) if (own.buf[i].status == NDSP_WBUF_PLAYING) return own.base + (float)(own.first[i] + ndspChnGetSamplePos(CH_OWN)) / own.rate;
+	return own.base;
+}
+
+void audioTime(float *now, float *length)
+{
+	*now = *length = 0;
+	if (!ready) return;
+	if (own.want) { *length = own.length; *now = fminf(ownTime(), own.length); }
+	else if (songValues) { *length = (float)songValues / songRateNow; *now = (float)ndspChnGetSamplePos(CH_LEFT) / songRateNow; }
+}
+
+void audioSeek(float to)
+{
+	if (own.want) { own.seek = fmaxf(0, fminf(to, own.length - 0.5f)); LightEvent_Signal(&own.wake); }
+}
+
+static void adpcm(const u8 *d, const s16 *coef, u32 values, u32 at, float *out, int n) // ein Stueck der eingebauten Musik nachrechnen
+{
+	s32 a = 0, b = 0;
+	u32 block = at / 14;
+	block = block > 3 ? block - 3 : 0; // drei Bloecke Anlauf, dann stimmt die Vorgeschichte ungefaehr
+	for (u32 v = block * 14; v < at + n && v < values; block++) {
+		const u8 *p = d + block * 8;
+		const int scale = 1 << (p[0] & 15), c = p[0] >> 4 & 7;
+		for (int i = 0; i < 14; i++, v++) {
+			int q = p[1 + i / 2] >> (i & 1 ? 0 : 4) & 15;
+			if (q > 7) q -= 16;
+			s32 s = (((q * scale) << 11) + 1024 + coef[c * 2] * a + coef[c * 2 + 1] * b) >> 11;
+			s = s > 32767 ? 32767 : s < -32768 ? -32768 : s;
+			b = a;
+			a = s;
+			if (v >= at && v < at + n) out[v - at] = s / 32768.0f;
+		}
+	}
+}
+
+int audioWave(float *out, int n) // was gerade zu hoeren ist, liefert die Rate oder 0
+{
+	memset(out, 0, n * sizeof *out);
+	if (!ready || paused) return 0;
+	if (!own.want) {
+		if (!songValues) return 0;
+		adpcm(songMem, homeCoef, songValues, ndspChnGetSamplePos(CH_LEFT), out, n);
+		return songRateNow;
+	}
+	for (int i = 0; i < OWN_BUFS && own.want == own.now; i++) {
+		if (own.buf[i].status != NDSP_WBUF_PLAYING) continue;
+		int at = ndspChnGetSamplePos(CH_OWN) + 1;
+		for (int k = 0; k < n; k++, at++) {
+			if (at >= OWN_FRAMES) { at = 0; i = (i + 1) % OWN_BUFS; }
+			const s16 *p = own.mem + (i * OWN_FRAMES + at) * 2;
+			out[k] = (p[0] + p[1]) / 65536.0f;
+		}
+		return own.rate;
+	}
+	return 0;
 }
 
 bool audioInit(void)
@@ -138,6 +336,7 @@ void audioUpdate(void)
 	if (fabsf(target - musicVol) < 0.002f) return;
 	musicVol += (target - musicVol) * (target < musicVol ? 0.2f : 0.04f);
 	for (int c = 0; c < 2; c++) setVol(CH_LEFT + c, musicVol);
+	setVol(CH_OWN, musicVol);
 }
 
 static void play(int ch, ndspWaveBuf *b, s16 *mem, u32 frames, u32 rate, int channels, float vol)
@@ -199,5 +398,6 @@ void audioExit(void)
 	quit = true;
 	LightEvent_Signal(&wake);
 	if (thread) { threadJoin(thread, U64_MAX); threadFree(thread); }
+	if (own.thread) { LightEvent_Signal(&own.wake); threadJoin(own.thread, U64_MAX); threadFree(own.thread); }
 	ndspExit();
 }

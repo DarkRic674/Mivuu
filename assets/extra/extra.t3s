@@ -1,0 +1,26 @@
+--atlas -f rgba8888 -z auto --border transparent
+vinyl.png
+shine.png
+glow.png
+pulse.png
+shadow.png
+square.png
+bar.png
+dot.png
+arm.png
+big.png
+bigsh.png
+i_play.png
+i_pause.png
+i_next.png
+i_prev.png
+i_shuffle.png
+i_repeat.png
+i_one.png
+i_pen.png
+i_erase.png
+i_undo.png
+i_trash.png
+i_text.png
+i_pin.png
+i_note.png

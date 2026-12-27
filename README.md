@@ -9,7 +9,9 @@ Made by Z1qwer.
 
 ## Features
 
-- Tiles you can move, folders, and widgets for clock, music and Juxt posts
+- Tiles you can move, folders, and widgets for clock, music and Juxt posts (drawings included)
+- Music player for your own albums, keeps playing with the lid closed
+- Notuu: write and draw notes and pin them to the HOME screen
 - Covers, backgrounds and logos from SteamGridDB, also animated
 - Autostart, and the HOME Button leads from a game back to Mivuu (by restarting, **unsaved progress is lost**)
 - Friend list that shows whether you are on Nintendo or Pretendo servers
