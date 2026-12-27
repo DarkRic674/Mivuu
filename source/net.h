@@ -12,6 +12,8 @@ enum { NET_OK, NET_NO_WIFI = -1, NET_CONNECT = -2, NET_TLS = -3, NET_BAD_REPLY =
 uint8_t *netGet(const char *host, int port, const char *path, const char *auth, size_t *len, int *status);
 // Andere Methoden. body faengt mit { an: JSON, sonst Formular. Wird nie doppelt gesendet.
 uint8_t *netSend(const char *method, const char *host, int port, const char *path, const char *auth, const char *body, size_t *len, int *status);
+uint8_t *netPost(const char *host, int port, const char *path, const char *body, size_t *len, int *status); // darf doppelt ankommen, nutzt dafuer offene Verbindungen
+bool netRandom(uint8_t *out, size_t n);
 uint8_t *netPart(const char *host, int port, const char *path, size_t want, size_t *len, int *status); // nur die ersten want Bytes
 bool netFile(const char *host, int port, const char *path, FILE *to, size_t max, volatile int *percent, int *status); // grosse Datei direkt auf die Karte
 bool netReady(void);                   // Netzwerkdienst starten, false: kein WLAN

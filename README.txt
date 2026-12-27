@@ -75,8 +75,8 @@ Eigene Musik: Lege je Album einen Ordner in 3ds/Mivuu/music/ auf der SD-Karte an
 - Beim ersten Öffnen liest Mivuu alles ein und merkt es sich in mivuu.txt. Bei großen Alben dauert das einen Moment.
 Tasten: A abspielen, L / R vorheriger und nächster Song, START Pause, Y mischen, X wiederholen (Album, ein Song, aus).
 Auf der Leiste mit den Balken kannst du mit dem Stift vor- und zurückspringen.
-Klappst du den 3DS zu, spielt deine Musik weiter und die Bildschirme gehen aus. Das braucht Akku, weil er dabei wach bleibt:
-drück Pause, wenn er schlafen soll. Startest du ein Spiel, hört die Musik auf.
+Mit Kopfhörern spielt deine Musik auch zugeklappt weiter, die Bildschirme gehen dabei aus. Das braucht Akku, weil der 3DS
+wach bleibt: drück Pause, wenn er schlafen soll. Ohne Kopfhörer schläft er ganz normal. Startest du ein Spiel, hört die Musik auf.
 Die eingebaute Musik schaltest du mit dem kleinen Pausenknopf auf dem Widget aus, das bleibt auch nach dem Neustart so.
 Jedes Spiel kann einen eigenen Hover-Sound haben, siehe EIGENE DATEIEN.
 
@@ -85,6 +85,16 @@ Deine Notizen, ganz links unten im Dock. "Schreiben" für Text, "Zeichnen" für 
 - Y heftet eine Notiz als Kachel auf den Homescreen, nochmal Y macht sie kleiner, dann nimmt es sie wieder weg.
 - X auf einem Spiel > "Notizen dazu" zeigt nur die Notizen zu diesem Spiel.
 - Beim Zeichnen: X Radierer, Y rückgängig, START alles weg, B speichert und schließt.
+
+CARDUU UND PULSUU
+Aus, bis du mitmachst: Einstellungen > "Carduu und Pulsuu" oder eins der Widgets antippen (X > "Neuer Ordner / Widget").
+- Carduu: deine Spielerkarte mit Mii, Name, Land, Spielzeit, Erfolgen und deinen 3 meistgespielten Spielen. Bist du
+  online, triffst du bis zu drei andere am Tag und sammelst ihre Karten. Je mehr Stunden, desto andere Farben.
+- Im Album: A dreht eine Karte um, Y meldet und entfernt sie, X entfernt sie nur. Neue Karten sind erst verdeckt.
+- Pulsuu: wie viele gerade online sind und was auf echten 3DS gespielt wird, als Zahlen ohne Namen.
+- Nimm nicht deinen echten Namen. Das Land kannst du verstecken.
+- Auf dem Server liegen deine Karte, das zuletzt in Mivuu gestartete Spiel, wann du zuletzt da warst und wessen
+  Karten du hast. "Nicht mehr mitmachen" löscht alles, genauso 60 Tage ohne Besuch.
 
 SPIELKARTE
 Die blau-violette Kachel in Form einer Spielkarte ist der Steckplatz. Karte rein: das Spiel erscheint dort. Karte

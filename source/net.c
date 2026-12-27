@@ -324,9 +324,10 @@ static u8 *request(int c, const char *method, const char *host, const char *path
 
 bool netReady(void) { return init(); }
 
+static bool harmless;              // darf doppelt ankommen, deshalb auch ueber eine offene Verbindung
 uint8_t *netSend(const char *method, const char *host, int port, const char *path, const char *auth, const char *payload, size_t *len, int *status)
 {
-	const bool get = !strcmp(method, "GET");
+	const bool get = !strcmp(method, "GET") || harmless;
 	*len = 0;
 	netStage = T("Starte Netzwerk");
 	if (!init()) { *status = NET_NO_WIFI; return NULL; }
@@ -369,3 +370,13 @@ bool netFile(const char *host, int port, const char *path, FILE *to, size_t max,
 	free(b);
 	return b && *status == 200;
 }
+
+uint8_t *netPost(const char *host, int port, const char *path, const char *body, size_t *len, int *status)
+{
+	harmless = true;
+	uint8_t *b = netSend("POST", host, port, path, NULL, body, len, status);
+	harmless = false;
+	return b;
+}
+
+bool netRandom(uint8_t *out, size_t n) { return init() && !mbedtls_ctr_drbg_random(&drbg, out, n); }

@@ -22,6 +22,7 @@
 #include "update.h"
 #include "disk.h"
 #include "songs.h"
+#include "cloud.h"
 #include "notes.h"
 #include "extra.h"
 #include "net.h"
@@ -63,13 +64,13 @@ static u32 inkColor, softColor;    // Schriftfarben, haengen an Hell/Dunkel
 #define WHITE C2D_Color32(255, 255, 255, 255)
 
 // ---------------------------------------------------------------- Kacheln (Reihenfolge frei verschiebbar)
-typedef enum { CELL_TITLE, CELL_PICTURE, CELL_RESUME, CELL_MUSIC, CELL_CLOCK, CELL_JUXT, CELL_STEPS, CELL_CARD, CELL_FOLDER, CELL_NOTE } CellKind;
+typedef enum { CELL_TITLE, CELL_PICTURE, CELL_RESUME, CELL_MUSIC, CELL_CLOCK, CELL_JUXT, CELL_STEPS, CELL_PULSE, CELL_CARDUU, CELL_CARD, CELL_FOLDER, CELL_NOTE } CellKind;
 typedef struct { CellKind kind; int item, w, col, row, cols, rows; float x, y, k; } Cell; // k: zusaetzliche Groesse, laeuft weich; w: 1 klein, 2 breit; cols, rows: Felder im Raster; x, y laufen weich zum Platz
 // Ansicht 0 ist die Hauptseite, 1..FOLDERS sind die Ordner. cells/cellCount meinen immer die offene Ansicht.
 static struct { Cell *c; int n; } lists[FOLDERS + 1];
 static int view, cellCap, maxCol;
 static u8 *taken; // je Spalte: belegte Reihen als Bits
-static struct { bool dark; int theme, sorted, rows, animated, card, quiet, lang; char channel[24], lastMsg[24]; } cfg = { .rows = 2, .lang = -1 }; // lang: 0 Deutsch, 1 Englisch, -1 noch nie gewaehlt
+static struct { bool dark; int theme, sorted, rows, animated, card, quiet, lang, online, hideCountry; char channel[24], lastMsg[24], cardName[44]; } cfg = { .rows = 2, .lang = -1 }; // lang: 0 Deutsch, 1 Englisch, -1 noch nie gewaehlt
 static const struct { float tile, pitch, y; } grids[5] = { { 0 }, { 118, 126, 53 }, { TILE_PX, PITCH, ROW_Y }, { 41, 47, ROW_Y }, { 30, 35, ROW_Y } }; // nach Reihen
 #define grid grids[cfg.rows]
 #define cells lists[view].c
@@ -77,6 +78,7 @@ static const struct { float tile, pitch, y; } grids[5] = { { 0 }, { 118, 126, 53
 static const struct { const char *key, *label; int w; } widgetInfo[] = {
 	[CELL_RESUME] = { "widget/resume", "Weiterspielen", 2 }, [CELL_MUSIC] = { "widget/music", "Musik", 2 },
 	[CELL_CLOCK] = { "widget/clock", "Uhr und Datum", 2 }, [CELL_JUXT] = { "widget/juxt", "Juxt-Posts", 2 }, [CELL_STEPS] = { "widget/steps", "Schritte", 1 },
+	[CELL_PULSE] = { "widget/pulsuu", "Pulsuu", 2 }, [CELL_CARDUU] = { "widget/carduu", "Carduu", 1 },
 	[CELL_CARD] = { "widget/card", "Spielkarte", 1 }, [CELL_NOTE] = { "note", "Notuu", 2 } }; // Notizen gibt es mehrmals, item ist ihre Nummer
 
 #define PICTURE0 (gameCount + DOCK)
@@ -251,7 +253,7 @@ static struct {
 	u8 color[3][3];
 } job;
 
-typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_JUXTPIC, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
+typedef enum { NET_SEARCH, NET_LIST, NET_THUMB, NET_AUTO, NET_MII, NET_FRIENDS, NET_FRIENDMII, NET_LOGIN, NET_UNLINK, NET_MSGS, NET_SEND, NET_PAIR, NET_JUXT, NET_JUXTFACE, NET_JUXTPIC, NET_CLOUD, NET_NOW, NET_SAY, NET_CARDMII, NET_ANIM, NET_CHECK, NET_UPDATE } NetType;
 static struct {
 	volatile int state;
 	NetType type;
@@ -272,6 +274,8 @@ static struct {
 	Friend friends[FRIENDS_MAX];
 	JuxtPost posts[JUXT_POSTS];
 	Update update;
+	Card card, cards[CARD_NEW]; // eigene oder gefragte Karte; neue vom Server
+	Pulse pulse;
 } net;
 static volatile Server server; // Konto, zu dem die Liste gehoert
 static char pairPin[8];
@@ -287,6 +291,15 @@ static volatile int albumsFound;
 #define UPDATE_DIR ROOT "/update"
 static struct { Update found; enum { U_IDLE, U_CHECK, U_NONE, U_NEW, U_LOAD, U_DONE } state; bool tell, want; volatile int percent, step; UpdateError error; int status; u64 next; } up; // found.tag leer: nichts Neues bekannt
 
+// Server fuer Carduu und Pulsuu, leer: noch keiner. Zum Testen geht auch eine Adresse in cloud.txt.
+#ifndef CLOUD_HOST
+#define CLOUD_HOST ""
+#endif
+#ifndef CLOUD_PORT
+#define CLOUD_PORT 443
+#endif
+static char cloudHost[80] = CLOUD_HOST, consoleCountry[3];
+static int cloudPort = CLOUD_PORT;
 static u64 *playIds, selfId;       // selfId: der Titel, unter dem Mivuu selbst laeuft
 static int thisYear;
 static void *awardsScan(void);
@@ -525,10 +538,9 @@ static char miiInfo[64] = "Wird gesucht ..."; // steht in den Einstellungen
 static u64 miiFailed;                          // letzter Fehlschlag beim Mii-Server
 
 // Das echte Bild: von der SD-Karte, sonst von Pretendo (url, darf leer sein), sonst von Nintendos Mii Studio.
-static uint32_t *miiImage(const u8 *raw, const char *base, const char *url, bool online)
+static uint32_t *codeImage(const char *code, const char *base, const char *url, bool online)
 {
-	char code[MII_CODE], old[MII_CODE] = "", path[256], txt[80];
-	miiStudioCode(raw, code);
+	char old[MII_CODE] = "", path[256], txt[80];
 	snprintf(txt, sizeof txt, "%s.txt", base);
 	FILE *f = fopen(txt, "r");
 	if (f) { if (!fgets(old, sizeof old, f)) old[0] = 0; fclose(f); }
@@ -550,6 +562,13 @@ static uint32_t *miiImage(const u8 *raw, const char *base, const char *url, bool
 		if ((f = fopen(txt, "w"))) { fputs(code, f); fclose(f); }
 	}
 	return avatarFromImage((ImageSrc){ base });
+}
+
+static uint32_t *miiImage(const u8 *raw, const char *base, const char *url, bool online)
+{
+	char code[MII_CODE];
+	miiStudioCode(raw, code);
+	return codeImage(code, base, url, online);
 }
 
 // Pretendo legt fuer jedes Konto fertige Bilder ab, die Adresse steht in den Kontodaten.
@@ -637,6 +656,27 @@ static void loadAnim(void)
 	remove(tmp);
 }
 
+static void cloudWork(void) // spricht mit unserem Server
+{
+	char key[33], *b;
+	net.ok = false;
+	const int got = net.count;
+	const bool withCard = net.type == NET_CLOUD && net.game;
+	if (net.type == NET_CLOUD) net.count = -1;
+	if (!netReady()) { net.status = NET_NO_WIFI; return; }
+	if (!cloudKey(ROOT "/cloud-key.txt", key)) { net.status = NET_TLS; return; }
+	if (net.type == NET_SAY) { net.ok = cloudSay(cloudHost, cloudPort, key, net.text, net.id, &net.status); return; }
+	if (net.type == NET_NOW) { free(cloudPing(cloudHost, cloudPort, key, NULL, net.card.games[0].id, net.card.games[0].title, NULL, 0, &net.status)); return; }
+	if (withCard) {
+		u8 raw[MII_BYTES];
+		if (!findMii(raw)) { net.count = -4; return; }
+		miiStudioCode(raw, net.card.mii);
+	}
+	if (!(b = cloudPing(cloudHost, cloudPort, key, withCard ? &net.card : NULL, 0, NULL, net.cards, got, &net.status))) return;
+	net.count = !strcmp(b, "card?") ? -2 : !strcmp(b, "refused") ? -3 : cloudParse(b, &net.pulse, net.cards, CARD_NEW);
+	free(b);
+}
+
 static void netWorker(void *arg)
 {
 	for (;;) {
@@ -669,6 +709,12 @@ static void netWorker(void *arg)
 			net.pixels = png ? avatarFromImage((ImageSrc){ .data = png, .len = len }) : NULL;
 			free(png);
 		}
+		else if (net.type == NET_CARDMII) {
+			char base[80];
+			snprintf(base, sizeof base, ROOT "/miis/%s", net.card.id);
+			net.pixels = codeImage(net.card.mii, base, "", true);
+		}
+		else if (net.type == NET_CLOUD || net.type == NET_NOW || net.type == NET_SAY) cloudWork();
 		else if (net.type == NET_JUXTPIC) { // gross fuer oben, klein fuer die Kachel, hintereinander
 			size_t len;
 			u8 *png = juxtFace(net.posts[net.index].drawing, &len, &net.status);
@@ -725,8 +771,8 @@ enum { SMALL, NORMAL, TITLE };
 static C2D_TextBuf textBuf, measureBuf; // measureBuf nur zum Ausmessen
 static u32 frame;
 
-typedef enum { MODE_GRID, MODE_MOVE, MODE_MENU, MODE_PICK, MODE_LIST, MODE_CHAT, MODE_MUSIC, MODE_NOTES } Mode;
-typedef enum { PAGE_NEWS, PAGE_FRIENDS, PAGE_CHANNELS, PAGE_LOGIN, PAGE_SETTINGS, PAGE_THEMES, PAGE_FOLDERPICK, PAGE_SYMBOL, PAGE_KEYS, PAGE_PAIR, PAGE_QUICK, PAGE_SORT, PAGE_SEARCH, PAGE_YEAR, PAGE_HOME, PAGE_AWARDS, PAGE_UPDATE,
+typedef enum { MODE_GRID, MODE_MOVE, MODE_MENU, MODE_PICK, MODE_LIST, MODE_CHAT, MODE_MUSIC, MODE_NOTES, MODE_CARDS } Mode;
+typedef enum { PAGE_NEWS, PAGE_FRIENDS, PAGE_CHANNELS, PAGE_LOGIN, PAGE_SETTINGS, PAGE_THEMES, PAGE_FOLDERPICK, PAGE_SYMBOL, PAGE_KEYS, PAGE_PAIR, PAGE_QUICK, PAGE_SORT, PAGE_SEARCH, PAGE_YEAR, PAGE_HOME, PAGE_AWARDS, PAGE_UPDATE, PAGE_ONLINE,
 	PAGE_LANG, PAGE_HELLO, PAGE_LOOK, PAGE_MII, PAGE_DONE } Page;
 #define ROWS 260
 #define ROWS_SHOWN 4
@@ -1036,8 +1082,8 @@ static void saveSettings(void)
 	DiskFile d;
 	FILE *f = diskBegin(&d);
 	if (!f) return;
-	fprintf(f, "dark=%d\ntheme=%d\nsorted=%d\nrows=%d\nanimated=%d\ncard=%d\nquiet=%d\nlang=%d\nchannel=%s\nlastMsg=%s\n",
-		cfg.dark, cfg.theme, cfg.sorted, cfg.rows, cfg.animated, cfg.card, cfg.quiet, cfg.lang, cfg.channel, cfg.lastMsg);
+	fprintf(f, "dark=%d\ntheme=%d\nsorted=%d\nrows=%d\nanimated=%d\ncard=%d\nquiet=%d\nlang=%d\nonline=%d\nhideCountry=%d\ncardName=%s\nchannel=%s\nlastMsg=%s\n",
+		cfg.dark, cfg.theme, cfg.sorted, cfg.rows, cfg.animated, cfg.card, cfg.quiet, cfg.lang, cfg.online, cfg.hideCountry, cfg.cardName, cfg.channel, cfg.lastMsg);
 	diskEnd(&d, SETTINGS_FILE);
 }
 
@@ -1061,6 +1107,9 @@ static bool loadSettings(void) // false: erster Start
 		if (!strcmp(line, "card")) cfg.card = atoi(v);
 		if (!strcmp(line, "quiet")) cfg.quiet = atoi(v);
 		if (!strcmp(line, "lang")) cfg.lang = atoi(v);
+		if (!strcmp(line, "online")) cfg.online = atoi(v);
+		if (!strcmp(line, "hideCountry")) cfg.hideCountry = atoi(v);
+		if (!strcmp(line, "cardName")) snprintf(cfg.cardName, sizeof cfg.cardName, "%s", v);
 		if (!strcmp(line, "theme")) cfg.theme = atoi(v);
 		if (!strcmp(line, "channel")) snprintf(cfg.channel, sizeof cfg.channel, "%s", v);
 		if (!strcmp(line, "lastMsg")) snprintf(cfg.lastMsg, sizeof cfg.lastMsg, "%s", v);
@@ -1186,6 +1235,18 @@ static bool keyboard(const char *hint, char *text, size_t cap)
 	return true;
 }
 
+static bool nameKeyboard(char *to) // Name auf der Karte, hoechstens zehn Zeichen wie auf dem 3DS
+{
+	SwkbdState pad;
+	char out[44] = "";
+	swkbdInit(&pad, SWKBD_TYPE_WESTERN, 2, 10);
+	swkbdSetInitialText(&pad, to);
+	swkbdSetValidation(&pad, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+	if (swkbdInputText(&pad, out, sizeof out) != SWKBD_BUTTON_CONFIRM) return false;
+	strcpy(to, out);
+	return true;
+}
+
 static bool needKey(void)
 {
 	if (!sgdbKey[0]) {
@@ -1279,6 +1340,8 @@ static void takeImage(void)
 	}
 }
 
+static void cloudDone(void);
+static bool cloudNet(void), cloudNow(void);
 static void finishNet(void) // laeuft nach C3D_FrameBegin
 {
 	static int seen;
@@ -1346,7 +1409,8 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 		juxt.pic[net.index] = net.pixels;
 		net.pixels = NULL;
 		if (net.index == juxt.cur) juxtPic(juxt.cur);
-	} else if (net.type == NET_FRIENDS) {
+	} else if (net.type >= NET_CLOUD && net.type <= NET_CARDMII) cloudDone();
+	else if (net.type == NET_FRIENDS) {
 		memcpy(friends, net.friends, sizeof friends);
 		friendCount = net.count;
 		for (int i = 0; i < FACES; i++) faces[i].friend = -1;
@@ -1418,7 +1482,8 @@ static void finishNet(void) // laeuft nach C3D_FrameBegin
 
 static void nextNet(void)
 {
-	if (net.state != IDLE || launchItem >= 0) return;
+	if (net.state != IDLE) return;
+	if (launchItem >= 0) { cloudNow(); return; }
 	u64 now = osGetTime();
 	if (anim.want) { anim.want = false; startNet(NET_ANIM); return; }
 	if (up.want) { // auf der Update-Seite angetippt
@@ -1450,6 +1515,7 @@ static void nextNet(void)
 			return;
 		}
 	if (mode != MODE_PICK) {
+		if (cloudNet()) return;
 		if (!miiReady && frame > 90 && now >= miiNext) { startNet(NET_MII); return; }
 		if (!setup && frame > 150 && now >= up.next && up.state < U_LOAD) { startNet(NET_CHECK); return; }
 		if (!setup && hasCell(CELL_JUXT, -1)) {
@@ -1915,6 +1981,8 @@ static void footer(char key, const char *label, float x);
 static void toggleMusic(void);
 #include "ui_music.c"
 #include "ui_notes.c"
+static void openPage(Page p);
+#include "ui_cloud.c"
 
 static void drawScene(const Scene *s, float alpha, float k)
 {
@@ -2003,6 +2071,7 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 	if (mode == MODE_CHAT) drawChatTop();
 	else if (mode == MODE_LIST) drawPageTop();
 	else if (mode == MODE_NOTES) drawNotesTop();
+	else if (mode == MODE_CARDS) drawCardsTop(first);
 	else if (focus >= 0) {
 		if (s->hasLogo && s->item == focus) {
 			const float k = 0.86f + 0.14f * easeBack(sceneFade);
@@ -2032,6 +2101,10 @@ static void drawTop(bool first) // first: linkes Auge, nur da laufen die Animati
 			snprintf(buf, sizeof buf, T("%d von %d Erfolgen"), awardCount[listIndex(focus)].done, awardCount[listIndex(focus)].count);
 			pill(buf, playKnown ? 188 : 212);
 		}
+	} else if (kind == CELL_PULSE) drawPulseTop();
+	else if (kind == CELL_CARDUU) {
+		if (cardCount || cloudOn()) { cl.reveal = 0; bigCard(cardCount && !cards[0].fresh, 200, 106, first); }
+		else { headline("Carduu", 104); text(cloudThere() ? T("Sammle Karten von 3DS-Spielern aus aller Welt") : T("Kommt bald"), 200, 136, NORMAL, 360, 1, SOFT); }
 	} else if (kind == CELL_NOTE) {
 		const int n = noteFind(cells[sel].item);
 		if (n >= 0) {
@@ -2120,6 +2193,7 @@ static void drawCell(int i, float x, float y, float k)
 		}
 	} else if (c->kind == CELL_CLOCK) sprite(sheet_clockbg_idx, cx, cy, k, 1);
 	else if (c->kind == CELL_FOLDER) folderFace(c->item, cx, cy, face, huge);
+	else if (c->kind == CELL_CARDUU) carduuCell(cx, cy, huge ? kc * 74 / 56 : k, z);
 	else if (c->kind == CELL_NOTE && noteFind(c->item) >= 0) noteFace(&notes[noteFind(c->item)], cx, cy, huge ? kc * 74 / 56 : k, wide, false);
 	if (c->kind == CELL_PICTURE) {
 		Slot *t = findSlot(c->item);
@@ -2183,7 +2257,8 @@ static void drawCell(int i, float x, float y, float k)
 			const float ly = first + l * 12 - juxt.y, a = fminf(1, fminf((ly - top) / 7, (end - ly) / 6));
 			if (a > 0) text(juxt.line[l], x + (compact ? 7 : 9 * z), cy + ly * zoom, SMALL, compact ? 76 : 118 * z, 0, (INK & 0xFFFFFF) | (u32)(255 * a) << 24);
 		}
-	} else if (c->kind == CELL_STEPS) {
+	} else if (c->kind == CELL_PULSE) pulseCell(x, cx, cy, z, compact);
+	else if (c->kind == CELL_STEPS) {
 		sprite(sheet_foot_idx, cx, cy - 9 * z, 0.8f * z, 1);
 		snprintf(buf, sizeof buf, "%lu", steps);
 		text(buf, cx, compact ? cy + 11 : cy + 16 * z, SMALL, compact ? 38 : 54 * z, 1, INK);
@@ -2256,7 +2331,7 @@ static void drawGrid(void)
 
 // Menue
 typedef enum { ACT_COVER, ACT_HERO, ACT_LOGO, ACT_MOVE, ACT_RESET, ACT_REMOVE, ACT_ADD, ACT_NEW, ACT_FOLDER, ACT_OUT, ACT_RENAME, ACT_SYMBOL, ACT_NEWFOLDER, ACT_SETTINGS, ACT_AWARDS, ACT_NOTES } Action;
-static struct { int n, sel; float open; struct { const char *label; Action act; int arg; } e[10]; } menu;
+static struct { int n, sel; float open; struct { const char *label; Action act; int arg; } e[12]; } menu;
 
 static void entry(const char *label, Action act, int arg)
 {
@@ -2304,7 +2379,7 @@ static void openWidgetMenu(void)
 	for (int k = CELL_RESUME; k <= CELL_CARD; k++) if (!hasCell(k, -1)) entry(T(widgetInfo[k].label), ACT_NEW, -k);
 }
 
-static int menuStep(void) { return menu.n > 9 ? 21 : menu.n > 8 ? 23 : 26; } // viele Zeilen passen nur enger
+static int menuStep(void) { return menu.n > 8 ? 212 / menu.n : 26; } // viele Zeilen passen nur enger
 static float menuTop(void) { return 120 - menu.n * menuStep() / 2.0f; }
 
 static void drawMenu(void)
@@ -2412,6 +2487,7 @@ static void drawBottom(void)
 	else if (mode == MODE_CHAT) drawChatBottom();
 	else if (mode == MODE_MUSIC) drawMusicBottom();
 	else if (mode == MODE_NOTES) drawNotes();
+	else if (mode == MODE_CARDS) drawCards();
 	else drawGrid();
 	C2D_ViewReset();
 	if (e < 1) C2D_DrawRectSolid(0, 0, 0, 320, 240, lookDark ? C2D_Color32(32, 32, 42, (u8)(235 * (1 - e))) : C2D_Color32(243, 243, 248, (u8)(235 * (1 - e))));
@@ -2676,6 +2752,7 @@ static void fillPage(void)
 		row(T("Autostart und HOME-Taste"), homeOn() ? T("An") : T("Aus"), 8);
 		{ static const char *track[] = { "Modul fehlt, siehe README", "Antippen zum Einschalten", "Aus, antippen zum Einschalten", "Läuft noch nicht, 3DS neu starten", "An" };
 		row(T("Erfolge in Spielen"), T(track[trackState()]), 9); }
+		row(T("Carduu und Pulsuu"), cloudOn() ? T("An") : T("Aus"), 12);
 		row(T("Einrichtung nochmal starten"), NULL, 7);
 		if (!up.found.tag[0]) row("Mivuu " RELEASE, up.state == U_NONE ? T("Neueste Version") : T("Nach Updates suchen"), 11);
 		break;
@@ -2683,6 +2760,15 @@ static void fillPage(void)
 		if (up.state == U_LOAD) row(T("Abbrechen"), NULL, 3);
 		else if (up.state == U_NEW) { row(T("Jetzt aktualisieren"), T("Danach startet Mivuu neu"), 1); row(T("Später"), NULL, 0); }
 		else if (up.state != U_DONE && up.state != U_CHECK) row(T("Nach Updates suchen"), NULL, 2);
+		break;
+	case PAGE_ONLINE:
+		if (!cloudThere()) { page.message = T("Kommt bald"); break; }
+		if (cfg.online == 1) row(T("Nicht mehr mitmachen"), T("Löscht deine Karte vom Server"), 0);
+		else row(T("Mitmachen"), cfg.online ? T("Deine alte Karte wird noch gelöscht") : T("Karte teilen und andere treffen"), 0);
+		snprintf(a, sizeof a, T("Name: %s"), cardName());
+		row(a, T("Antippen zum Ändern"), 1);
+		row(cfg.hideCountry ? T("Land: nicht zeigen") : T("Land: zeigen"), countryName(consoleCountry), 2);
+		row(T("Karten ansehen"), "Carduu", 3);
 		break;
 	case PAGE_AWARDS:
 		for (int i = 0; i < awards.count; i++) {
@@ -2706,6 +2792,7 @@ static void fillPage(void)
 		row(T("Akku"), a, 2);
 		row(T("Jahresrückblick"), playKnown ? NULL : T("Kein Spielverlauf"), 3);
 		row(T("Sortieren und suchen"), NULL, 4);
+		row("Carduu", T("Karten anderer Spieler"), 7);
 		row("Homebrew Launcher", NULL, 5);
 		row(T("Zum HOME-Menü"), T("Mivuu beenden"), 6);
 		break; }
@@ -2958,6 +3045,7 @@ static void pageKey(char key)
 			if (dcLoggedIn()) { dc.access[0] = dc.refresh[0] = 0; dcSave(); say(T("Abgemeldet")); fillPage(); }
 			else openPageArg(dcHasApp() ? PAGE_LOGIN : PAGE_KEYS, dcHasApp() ? 0 : 1);
 		}
+		if (arg == 12) openPage(PAGE_ONLINE);
 		if (arg == 7) setupShow(1);
 		if (arg == 11) { openPage(PAGE_UPDATE); toastTime = 0; if (up.state == U_IDLE) checkNow(); }
 		if (arg == 10) { setLang(!english); fillPage(); }
@@ -2968,6 +3056,22 @@ static void pageKey(char key)
 			else if (s == TRACK_ON) say(T("Mehr dazu in der App 3DS Achievements"));
 			else { const char *why = trackAllow(); say(why ? why : T("An ab dem nächsten Neustart")); fillPage(); }
 		}
+		break;
+	case PAGE_ONLINE:
+		if (key != 'A' || !r) break;
+		if (arg == 0 && cfg.online == 1) { cfg.online = 2; cl.next = 0; say(T("Deine Karte wird gelöscht ...")); }
+		else if (arg == 0) { cfg.online = 1; cl.sent = false; cl.next = 0; say(T("Du bist dabei!")); }
+		else if (arg == 1) {
+			char t[44];
+			snprintf(t, sizeof t, "%s", cardName());
+			if (!nameKeyboard(t)) break;
+			snprintf(cfg.cardName, sizeof cfg.cardName, "%s", t);
+			cl.sent = false;
+			cl.next = 0;
+		} else if (arg == 2) { cfg.hideCountry = !cfg.hideCountry; cl.sent = false; cl.next = 0; }
+		else { openCards(); break; }
+		saveSettings();
+		fillPage();
 		break;
 	case PAGE_UPDATE:
 		if (key != 'A' || !r) break;
@@ -3084,7 +3188,7 @@ static const char *pageTitle(void)
 	if (page.id == PAGE_AWARDS) return items[page.arg].name;
 	static const char *names[] = { [PAGE_NEWS] = "Mitteilungen", [PAGE_FRIENDS] = "Freunde", [PAGE_CHANNELS] = "Discord-Kanäle", [PAGE_LOGIN] = "Anmelden",
 		[PAGE_SETTINGS] = "Einstellungen", [PAGE_THEMES] = "Themes", [PAGE_FOLDERPICK] = "In welchen Ordner?", [PAGE_SYMBOL] = "Symbol wählen", [PAGE_KEYS] = "Verbinden",
-		[PAGE_PAIR] = "Warte auf Eingabe", [PAGE_QUICK] = "Schnellmenü", [PAGE_SORT] = "Sortieren und suchen", [PAGE_SEARCH] = "Suche", [PAGE_YEAR] = "Jahresrückblick", [PAGE_HOME] = "Autostart", [PAGE_AWARDS] = "Erfolge", [PAGE_UPDATE] = "Update", [PAGE_LANG] = "Sprache", [PAGE_HELLO] = "Willkommen", [PAGE_LOOK] = "Aussehen", [PAGE_MII] = "Dein Mii", [PAGE_DONE] = "Fertig" };
+		[PAGE_PAIR] = "Warte auf Eingabe", [PAGE_QUICK] = "Schnellmenü", [PAGE_SORT] = "Sortieren und suchen", [PAGE_SEARCH] = "Suche", [PAGE_YEAR] = "Jahresrückblick", [PAGE_HOME] = "Autostart", [PAGE_AWARDS] = "Erfolge", [PAGE_UPDATE] = "Update", [PAGE_ONLINE] = "Carduu und Pulsuu", [PAGE_LANG] = "Sprache", [PAGE_HELLO] = "Willkommen", [PAGE_LOOK] = "Aussehen", [PAGE_MII] = "Dein Mii", [PAGE_DONE] = "Fertig" };
 	return page.id == PAGE_FRIENDS && server ? T(server == SERVER_PRETENDO ? "Pretendo-Freunde" : "Nintendo-Freunde") : T(names[page.id]);
 }
 
@@ -3176,6 +3280,11 @@ static void drawPageTop(void)
 		if (net.state == BUSY && net.type == NET_PAIR && osGetTime() - netStart > 700) { pairAddress(a, sizeof a); head = a; } else head = T("Moment ...");
 		l[0] = T("Im Browser am PC oder Handy öffnen");
 		l[1] = "PIN:";
+		break;
+	case PAGE_ONLINE:
+		l[0] = T("Andere sehen Mii, Name, Land, 3 Spiele,");
+		l[1] = T("Spielzeit und Erfolge. Pulsuu zählt nur,");
+		l[2] = T("was gespielt wird. Kein echter Name!");
 		break;
 	case PAGE_QUICK: clockText(a, sizeof a, "%H:%M"); head = a; l[0] = T("Hallo"); l[1] = userName; break;
 	case PAGE_SORT: head = T("Sortieren"); l[0] = T("Widgets und Ordner bleiben, wo sie sind."); break;
@@ -3418,6 +3527,8 @@ static void activate(void)
 	CellKind kind = inDock() ? CELL_TITLE : cells[sel].kind;
 	audioTick(true);
 	if (kind == CELL_MUSIC) { openMusic(); return; }
+	if (kind == CELL_CARDUU) { openCards(); return; }
+	if (kind == CELL_PULSE) { if (!cloudOn()) openPage(PAGE_ONLINE); else if (cl.known) cl.next = fmin(cl.next, osGetTime() + 1000); return; }
 	if (kind == CELL_NOTE) { openNotes("", cells[sel].item); return; }
 	if (kind == CELL_JUXT) { if (juxt.n) juxtShow((juxt.cur + 1) % juxt.n); return; }
 	if (i < 0) return;
@@ -3750,6 +3861,7 @@ static void input(void)
 	case MODE_CHAT: chatInput(rep, down, up); break;
 	case MODE_MUSIC: musicInput(rep, down, up); break;
 	case MODE_NOTES: notesInput(rep, down, up); break;
+	case MODE_CARDS: cardsInput(rep, down, up); break;
 	}
 }
 
@@ -3757,7 +3869,7 @@ static void background(unsigned tick) // laeuft alle 300 ms neben der Oberflaech
 {
 	cardSlot = cardInserted();
 	u8 open = 1;
-	if (audioOwn()) lidClosed = R_SUCCEEDED(PTMU_GetShellState(&open)) && !open;
+	if (audioOwn()) { bool in = false; lidClosed = R_SUCCEEDED(PTMU_GetShellState(&open)) && !open; headphones = R_SUCCEEDED(DSP_GetHeadphoneStatus(&in)) && in; }
 	else lidClosed = false;
 	if (tick % 4 == 0) {
 		u8 v;
@@ -3778,10 +3890,27 @@ static bool makeTex(C3D_Tex *t, int w, int h, GPU_TEXCOLOR f)
 	return true;
 }
 
+static void cloudAddress(void)
+{
+	char line[100] = "";
+	u8 where[4];
+	u16 code = 0;
+	FILE *f = fopen(ROOT "/cloud.txt", "r");
+	if (f) {
+		if (!fgets(line, sizeof line, f)) line[0] = 0;
+		fclose(f);
+		const char *p = !strncmp(line, "https://", 8) ? line + 8 : line;
+		snprintf(cloudHost, sizeof cloudHost, "%.*s", (int)strcspn(p, ":/ \r\n"), p);
+		if (p[strlen(cloudHost)] == ':') cloudPort = atoi(p + strlen(cloudHost) + 1);
+	}
+	if (R_SUCCEEDED(CFGU_GetConfigInfoBlk2(4, 0x000B0000, where)) && R_SUCCEEDED(CFGU_GetCountryCodeString(where[3], &code))) { consoleCountry[0] = code & 0xFF; consoleCountry[1] = code >> 8; }
+	HIDUSER_EnableAccelerometer();
+}
+
 static bool sleepDark(void) // zugeklappt mit eigener Musik: Licht aus und nichts zeichnen. true: dieses Bild auslassen
 {
 	static bool dark;
-	const bool want = lidClosed && playingOwn();
+	const bool want = lidClosed && headphones && playingOwn();
 	if (want != dark && R_SUCCEEDED(gspLcdInit())) {
 		if (want) GSPLCD_PowerOffAllBacklights(); else GSPLCD_PowerOnAllBacklights();
 		gspLcdExit();
@@ -3838,6 +3967,8 @@ int main(int argc, char **argv)
 	if (cardInserted()) { Item it; if ((cardRead = cardLoad(&it))) items[CARD_ITEM] = it; else free(it.icon); }
 	loadLast();
 	notesLoad(ROOT "/notes/notes.txt");
+	cardsLoad(ROOT "/carduu.txt");
+	cloudAddress();
 	loadLayout();
 	defaultNames();
 	netLog = ROOT "/netlog.txt";
@@ -3873,6 +4004,7 @@ int main(int argc, char **argv)
 	// Ohne diese hier laeuft alles andere trotzdem
 	(void)(makeTex(&juxt.picBig, 512, 128, GPU_RGB565) && makeTex(&juxt.picSmall, 128, 128, GPU_RGB565));
 	for (int i = 0; i < NOTE_TEX; i++) makeTex(&noteTex[i].tex, 256, 128, GPU_RGB565);
+	for (int i = 0; i < CARD_FACES; i++) makeTex(&cardFace[i].tex, TILE, TILE, GPU_RGBA8);
 	mu.texReady = true;
 	for (int i = 0; i < COVERS; i++) mu.texReady &= makeTex(&covers[i].big, TILE, TILE, GPU_RGBA8) && makeTex(&covers[i].small, TILE_SMALL, TILE_SMALL, GPU_RGBA8);
 	if ((mu.al = calloc(1, sizeof *mu.al))) mu.n = 1;
@@ -3928,6 +4060,7 @@ int main(int argc, char **argv)
 				continue;
 			}
 			if (launchItem == CARD_ITEM && !cardInserted()) { launchItem = -1; say(T("Die Spielkarte fehlt")); continue; }
+			for (int i = 0; i < 100 && net.state == BUSY && net.type == NET_NOW; i++) svcSleepThread(10000000); // hoechstens eine Sekunde
 			for (int i = 0; i < 500 && !startNoted; i++) svcSleepThread(10000000); // das Erfolge-Modul startet gerade noch
 			trackStart();
 			if (items[launchItem].id) homeWatch(items[launchItem].id); // DS-Karten: dort gibt es kein Plugin

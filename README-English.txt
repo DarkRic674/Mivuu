@@ -75,8 +75,8 @@ Your own music: make one folder per album in 3ds/Mivuu/music/ on the SD card, fo
 - Mivuu reads everything the first time you open the player and remembers it in mivuu.txt. Big albums take a moment.
 Buttons: A play, L / R previous and next song, START pause, Y shuffle, X repeat (album, one song, off).
 Drag along the bar with the stylus to jump within a song.
-Close the lid and your music keeps playing with the screens off. That uses battery because the 3DS stays awake: pause the
-music if you want it to sleep. Starting a game stops the music.
+With headphones plugged in your music keeps playing when you close the lid, with the screens off. That uses battery
+because the 3DS stays awake: pause the music if you want it to sleep. Without headphones it sleeps as usual. Starting a game stops the music.
 The small pause button on the widget turns the built-in music off. It stays off after a restart.
 Each game can have its own hover sound, see YOUR OWN FILES.
 
@@ -85,6 +85,16 @@ Your notes, first icon in the dock. "Write" for text, "Draw" for pictures with t
 - Y pins a note to the HOME screen as a tile, Y again makes it smaller, then removes it.
 - X on a game > "Notes about it" shows only the notes for that game.
 - While drawing: X eraser, Y undo, START clear, B saves and closes.
+
+CARDUU AND PULSUU
+Off until you join: Settings > "Carduu and Pulsuu", or tap one of the widgets (X > "New folder / widget").
+- Carduu: your player card with Mii, name, country, playtime, achievements and your 3 most played games. While you are
+  online you meet up to three other players a day and collect their cards. More hours give the card a different color.
+- In the album: A flips a card, Y reports and removes it, X only removes it. New cards show a question mark at first.
+- Pulsuu: how many players are online and what is being played on real 3DS consoles right now, as numbers without names.
+- Pick a name that is not your real one. You can hide your country.
+- The server stores your card, the game you last started from Mivuu, when you were last there and whose cards you got.
+  "Leave" deletes all of it, and so do 60 days without a visit.
 
 GAME CARD
 The blue-violet tile shaped like a game card is the card slot. Insert a card and the game appears there. Take it out and

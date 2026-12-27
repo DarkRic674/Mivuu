@@ -165,7 +165,7 @@ static void playPause(void)
 	else toggleMusic();
 }
 
-static volatile bool lidClosed;    // im Hintergrund abgefragt
+static volatile bool lidClosed, headphones; // im Hintergrund abgefragt
 static bool playingOwn(void) { return audioOwn() && !audioPaused(); }
 
 static void fft(float *re, float *im) // 512 Werte, an Ort und Stelle
@@ -226,8 +226,8 @@ static void hear(void) // Pegel je Tonhoehe aus dem, was gerade klingt
 static void musicTick(void) // jedes Bild, egal welche Seite offen ist
 {
 	static bool awake;
-	const bool stay = playingOwn();
-	if (stay != awake) { awake = stay; aptSetSleepAllowed(!stay); } // eigene Musik laeuft auch zugeklappt weiter
+	const bool stay = playingOwn() && headphones;
+	if (stay != awake) { awake = stay; aptSetSleepAllowed(!stay); } // mit Kopfhoerern laeuft eigene Musik auch zugeklappt weiter, die Lautsprecher sind dann sowieso stumm
 	const int end = audioOwn() ? audioOwnEnd() : 0;
 	if (end < 0 && ++mu.fails >= mu.queueN) { say(T("Diese Dateien kann Mivuu nicht abspielen")); playHome(); }
 	else if (end < 0) playStep(1, false);

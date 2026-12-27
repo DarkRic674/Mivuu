@@ -10,8 +10,10 @@ Made by Z1qwer.
 ## Features
 
 - Tiles you can move, folders, and widgets for clock, music and Juxt posts (drawings included)
-- Music player for your own albums, keeps playing with the lid closed
+- Music player for your own albums, keeps playing with the lid closed when headphones are plugged in
 - Notuu: write and draw notes and pin them to the HOME screen
+- Carduu: collect player cards from around the world (optional)
+- Pulsuu: see what the 3DS world is playing (optional)
 - Covers, backgrounds and logos from SteamGridDB, also animated
 - Autostart, and the HOME Button leads from a game back to Mivuu (by restarting, **unsaved progress is lost**)
 - Friend list that shows whether you are on Nintendo or Pretendo servers
@@ -28,6 +30,14 @@ You need a 3DS with Luma3DS (13.5 or newer for autostart).
 2. Start Mivuu from the Homebrew Launcher. The setup does the rest.
 
 Full guide: [English](README-English.txt) · [Deutsch](README.txt)
+
+## Server
+
+Carduu and Pulsuu talk to a small Cloudflare Worker, the code is in [`server`](server). Joining is optional and can be undone in Mivuu, which deletes everything stored about you.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Z1qwerwe/Mivuu/tree/main/server)
+
+To use your own copy, put its address into `3ds/Mivuu/cloud.txt` on the SD card.
 
 ## Credits
 
