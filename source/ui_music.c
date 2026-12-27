@@ -241,7 +241,7 @@ static void musicTick(void) // jedes Bild, egal welche Seite offen ist
 static bool musicJob(void) // true: einer laeuft
 {
 	const bool here = mode == MODE_MUSIC;
-	if (here && !mu.scanned) { mu.scanned = true; prepJob(JOB_ALBUMS); fireJob(); return true; }
+	if (here && !mu.scanned && (coverOf(mu.album) || !mu.texReady || !mu.al)) { mu.scanned = true; prepJob(JOB_ALBUMS); fireJob(); return true; }
 	if (here && mu.wantTracks && mu.open > 0) {
 		mu.wantTracks = false;
 		prepJob(JOB_TRACKS);

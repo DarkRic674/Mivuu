@@ -3816,6 +3816,7 @@ int main(int argc, char **argv)
 	homeStep(1);
 	{ C2D_SpriteSheet first[4] = { 0 }; if (!lookLoad(first, cfg.dark)) svcBreak(USERBREAK_PANIC); lookUse(first, cfg.dark); }
 	if (!(extra = C2D_SpriteSheetLoad("romfs:/extra.t3x"))) svcBreak(USERBREAK_PANIC);
+	C3D_TexSetFilter(C2D_SpriteSheetGetImage(extra, 0).tex, GPU_LINEAR, GPU_LINEAR); // hier wird viel gedreht und vergroessert
 	textBuf = C2D_TextBufNew(4096);
 	measureBuf = C2D_TextBufNew(512);
 	if (!textBuf || !measureBuf) svcBreak(USERBREAK_PANIC);
