@@ -27,14 +27,15 @@ int main(void)
 	}
 	// eigene Texte
 	FILE *f = fopen("/tmp/lang.txt", "w");
-	fputs("\xEF\xBB\xBF# Kommentar\nfr\tOrdner\tClasseur\r\nde\tNeu\tFrisch\nfr\tZeile %d, Spalte %d\tL%d C%d\nen\tZeile %d, Spalte %d\t%s!\nfr\tNeu\t100 %\nfr\tBild\t\nxx\tNeu\tx\nfr\tgibt es nicht\tx\nfr\tkaputt\nfr\tKopieren\tDupliquer", f);
+	fputs("\xEF\xBB\xBF# Kommentar\nfr\tOrdner\tClasseur\r\nde\tNeu\tFrisch\nfr\tL / R: %d von %d\tL%d C%d\nen\tL / R: %d von %d\t%s!\nfr\tNeu\t100 %\nfr\tBild\t\nxx\tNeu\tx\nfr\tgibt es nicht\tx\nfr\tkaputt\nja\tFertig\tOK", f);
 	fclose(f);
 	assert(langLoad("/tmp/fehlt.txt") == 0 && langLoad("/tmp/lang.txt") == 5);
 	language = LANG_FR;
-	assert(!strcmp(T("Ordner"), "Classeur") && !strcmp(T("Zeile %d, Spalte %d"), "L%d C%d") && !strcmp(T("Neu"), "Nouveau") && !*T("Bild") && !strcmp(T("Kopieren"), "Dupliquer"));
+	assert(!strcmp(T("Ordner"), "Classeur") && !strcmp(T("L / R: %d von %d"), "L%d C%d") && !strcmp(T("Neu"), "Nouveau") && !*T("Bild") && 1);
 	strcpy(t, "Dossier"); langSwap(t, sizeof t); assert(!strcmp(t, "Classeur") && langIs("Classeur", "Ordner") && !langIs("", "Bild"));
-	*t = 0; language = LANG_EN; langSwap(t, sizeof t); assert(!*t && !strcmp(T("Zeile %d, Spalte %d"), "Line %d, column %d"));
+	*t = 0; language = LANG_EN; langSwap(t, sizeof t); assert(!*t && !strcmp(T("L / R: %d von %d"), "L / R: %d of %d"));
 	language = LANG_DE; assert(!strcmp(T("Neu"), "Frisch"));
+	language = LANG_JA; assert(!strcmp(T("Fertig"), "OK") && !strcmp(T("Musik"), "音楽"));
 	printf("%d Texte ok\n", WORDS);
 	return 0;
 }
