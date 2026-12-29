@@ -1,5 +1,8 @@
-MIVUU - Version 4 + français et Textuu
+MIVUU - Version 4.1, édition en cinq langues
 Lanceur pour Old et New 3DS avec Luma3DS            (Deutsch: README.txt, English: README-English.txt)
+
+Édition modifiée de Mivuu, d'après le code publié sous le tag « v5 » sur GitHub (Mivuu 4.1). Themuu et les badges de la
+version 5 officielle n'y sont pas : leur code n'est pas publié.
 
 INSTALLATION
 1. Copie le dossier « 3ds » du ZIP sur ta carte SD (remplace une version plus ancienne).
@@ -17,36 +20,20 @@ B                          quitter un dossier START                     menu rap
 SELECT                     rechercher un jeu
 
 MISES À JOUR
-Au démarrage, Mivuu regarde sur GitHub et signale brièvement une nouvelle version. ATTENTION : cette édition est modifiée. La
-version officielle la remplacerait, donc sans le français ni Textuu tant que l'auteur ne les a pas repris. Rien n'est
-téléchargé sans ton accord : n'appuie simplement pas sur « Mettre à jour ». Ta version est affichée tout en bas des réglages.
+Au démarrage, Mivuu regarde sur GitHub et signale brièvement une nouvelle version, ici la 5. ATTENTION : la version officielle
+remplacerait cette édition, et il ne resterait que l'allemand et l'anglais. Rien n'est téléchargé sans ton accord : n'appuie
+pas sur « Mettre à jour » pour garder cette édition. Ta version est affichée tout en bas des réglages.
 
 LANGUE
-Allemand, anglais ou français : au tout début de la configuration, ou plus tard dans X > Réglages > « Langue ». Les noms des
+Allemand, anglais, français, espagnol ou japonais : au tout début de la configuration, ou plus tard dans X > Réglages > « Langue ». Les noms des
 jeux gardent la langue choisie dans les paramètres de la 3DS.
 
 MODIFIER LES TEXTES DE MIVUU (sur PC)
 3ds/Mivuu/mivuu_textes.py est un petit éditeur pour PC (Python 3.8 ou plus récent, python.org). Mets la carte SD dans le PC et
-lance-le : il trouve la carte tout seul, sinon « Ouvrir la carte SD ... ». Choisis un texte, change-le en français, anglais ou
-allemand, puis « Enregistrer ». « Masquer » fait disparaître un texte, « Original » le rétablit.
+lance-le : il trouve la carte tout seul, sinon « Ouvrir la carte SD ... ». Choisis un texte, change-le dans une ou plusieurs
+langues, puis « Enregistrer ». « Masquer » fait disparaître un texte, « Original » le rétablit.
 - Les %d et %s sont remplacés par des nombres et des noms : garde-les, dans le même ordre. L'éditeur le vérifie.
 - Tes changements sont dans 3ds/Mivuu/lang.txt. Efface ce fichier pour tout remettre comme avant.
-
-TEXTUU, L'ÉDITEUR DE TEXTE
-Désactivé au départ. Pour l'activer : « + Nouveau » en haut à gauche > « Textuu ». Avec la tuile, il est aussi dans le menu
-rapide (START). Pour le désactiver : X sur la tuile > « Retirer le widget ».
-Fichiers : A ouvrir, Y nouveau fichier, X supprimer (deux fois), SELECT renommer, B retour. Le premier dossier est
-3ds/Mivuu/texts, « Dossier parent » mène au reste de la carte SD. Seuls les fichiers texte (.txt, .ini, .cfg, .json, .md,
-.lua ...) peuvent être renommés ou supprimés ici.
-Dans un texte : l'écran du haut montre le texte, celui du bas un clavier (AZERTY en français).
-- Croix : déplacer le curseur. L maintenu + croix : sélectionner. R maintenu + croix : début / fin de ligne, page.
-- A nouvelle ligne, Y annuler, X menu, START enregistrer, SELECT clavier de la 3DS, B retour.
-- Flèche : majuscule ; deux appuis rapides la verrouillent. « #+= » : symboles. « éàç » : accents.
-- Menu : enregistrer sous, rechercher, tout remplacer, aller à la ligne, tout sélectionner, rétablir, date, taille du texte.
-- Un point orange près du nom : modifications non enregistrées. En quittant, Textuu demande s'il faut les garder. Si Mivuu
-  est fermé d'un coup par le menu HOME, elles vont dans 3ds/Mivuu/texts/recovery.txt et l'original reste intact.
-- Fichiers jusqu'à 256 Ko. Encodage (UTF-8 ou Latin-1) et fins de ligne (Windows ou Unix) sont conservés.
-- Prudence avec les fichiers de configuration (luma/config.ini ...) : une erreur peut empêcher un programme de démarrer.
 
 NINTENDO OU PRETENDO
 Au démarrage, Mivuu indique brièvement sur quels serveurs tu es. La liste d'amis (R) correspond toujours à ce compte : amis
@@ -107,20 +94,20 @@ Tes notes, première icône du dock. « Écrire » pour le texte, « Dessiner »
 - En dessinant : X gomme, Y annuler, START tout effacer, B enregistre et ferme.
 
 CARDUU ET PULSUU
-Deuxième icône du dock, et aussi en widgets (« + Nouveau »). Mivuu montre une fois au démarrage ce qui serait partagé. Rien
-n'est envoyé tant que tu n'as pas choisi « Participer » ; B ferme la page. Plus tard : Réglages > « Carduu et Pulsuu ».
+Deuxième icône du dock, et aussi en widgets (X > « Nouveau dossier/widget »). Mivuu montre une fois au démarrage ce qui est
+partagé, rien n'est envoyé avant cette page. Tu choisis le nom et si ton pays est visible, aussi plus tard dans les réglages.
 - Carduu : ta carte de joueur avec Mii, nom, pays, temps de jeu, succès et tes 3 jeux les plus joués. En ligne, tu rencontres
   jusqu'à trois autres joueurs par jour et collectionnes leurs cartes. Plus d'heures donnent une autre couleur à la carte.
-- Dans l'album : A retourne une carte, Y la signale et la retire, X la retire seulement.
+- Dans l'album : A retourne une carte, Y la signale et la retire, X la retire seulement. Les nouvelles cartes montrent d'abord
+  un point d'interrogation.
+- Une note sur ta carte : retourne ta carte deux fois, Y choisit un texte ou un dessin de Notuu. Tous ceux qui ont ta carte la
+  voient, les changements aussi. X l'enlève. Les liens, longs numéros et gros mots sont refusés, et une note signalée est
+  retirée aussitôt.
 - Pulsuu : combien de joueurs sont en ligne et à quoi jouent les vraies 3DS en ce moment, en nombres et sans noms.
-- Prends un nom qui n'est pas le tien. Tu peux masquer ton pays.
-- Le serveur garde ta carte, le dernier jeu lancé depuis Mivuu, ta dernière visite et les cartes reçues. « Ne plus participer »
-  efface tout, 60 jours sans visite aussi.
-- X sur ta propre carte montre Pulsuu.
-- Le serveur est celui de l'auteur de Mivuu, comme dans la version 4 officielle. Une autre adresse se met dans
-  3ds/Mivuu/cloud.txt.
-- La version 4 officielle permet aussi de mettre une note sur sa carte. Son code n'est pas encore publié, cette édition ne
-  l'a donc pas.
+- X sur ta propre carte montre Pulsuu. Prends un nom qui n'est pas ton vrai nom.
+- Le serveur (celui de l'auteur de Mivuu) garde ta carte et sa note, le dernier jeu lancé depuis Mivuu, ta dernière visite et
+  les cartes reçues. Réglages > « Carduu et Pulsuu » > « Supprimer mes données » efface tout et désactive les deux. 60 jours sans
+  visite aussi.
 
 CARTE DE JEU
 La tuile bleu-violet en forme de carte est le port cartouche. Insère une carte et le jeu apparaît, retire-la et la tuile est
@@ -142,7 +129,7 @@ Ensuite, Mivuu lance le module à chaque allumage.
 - Si la 3DS ne démarre plus ensuite : maintiens SELECT et désactive ce même réglage.
 
 MENU RAPIDE (START)
-Luminosité, Wi-Fi, batterie, bilan de l'année, tri et recherche, Carduu, Textuu (si activé), Homebrew Launcher, menu HOME.
+Luminosité, Wi-Fi, batterie, bilan de l'année, tri et recherche, Carduu, Homebrew Launcher, menu HOME.
 En triant, Mivuu retient ton propre ordre, « Mon ordre » le rétablit.
 
 3D
@@ -195,10 +182,9 @@ games/<Title ID>/         cover.png, hero.png, logo.png (aussi .jpg, animés en 
 system/...                pareil pour le dock (notes, friends, notifications, browser, miiverse)
 music/<Album>/            ta musique, voir LECTEUR DE MUSIQUE
 notes/                    Notuu : notes.txt et les dessins en .png
-texts/                    Textuu : tes textes
 lang.txt                  tes textes modifiés, voir MODIFIER LES TEXTES DE MIVUU
 news.txt, friends.txt     tes propres infos et amis, une entrée par ligne
 steamgriddb-key.txt, discord.txt   secrets, ne jamais les partager
 netlog.txt                journal des problèmes réseau, sans clés
 
-Police : Nunito (SIL Open Font License). TLS : Mbed TLS (Apache 2.0). WebP : libwebp (BSD, voir WebP-LICENSE.txt).
+Polices : Nunito et M PLUS Rounded 1c (SIL Open Font License). TLS : Mbed TLS (Apache 2.0). WebP : libwebp (BSD, voir WebP-LICENSE.txt).

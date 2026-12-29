@@ -1,5 +1,8 @@
-MIVUU - Version 4
-Launcher for Old and New 3DS with Luma3DS            (Deutsch: README.txt)
+MIVUU - Version 4.1
+Launcher for Old and New 3DS with Luma3DS            (Deutsch: README.txt, Français: README-Francais.txt)
+
+Modified edition with five languages, based on the source published as tag "v5" on GitHub (Mivuu 4.1). Themuu and the badges of
+the official version 5 are not included because their source is not published.
 
 INSTALLING
 1. Copy the "3ds" folder from the ZIP to your SD card (overwrite an older version).
@@ -20,11 +23,16 @@ UPDATES
 At startup Mivuu checks GitHub and briefly shows at the top when there is a new version. To get it: X > Settings, it is the
 first entry, then "Update now". Mivuu downloads it, checks the file and restarts (with autostart the whole 3DS). Covers,
 folders and settings stay. Nothing is downloaded without your OK.
+Careful: the official version would replace this edition, leaving only German and English.
 Your version is shown at the very bottom of the settings. If it does not work, you can still update by hand.
 
 LANGUAGE
-German, English or French: at the very start of the setup, or later in X > Settings > "Language". Game names keep the language
+German, English, French, Spanish or Japanese: at the very start of the setup, or later in X > Settings > "Language". Game names keep the language
 set in the System Settings of your 3DS.
+
+CHANGING THE TEXTS (on a PC)
+3ds/Mivuu/mivuu_textes.py is a small editor (Python 3.8 or newer, in French). Put the SD card into the PC, start it, change a
+text in any language and save ("Enregistrer"). Keep %d and %s. The changes are in 3ds/Mivuu/lang.txt, delete it to undo them.
 
 NINTENDO OR PRETENDO
 At startup Mivuu briefly shows which servers you are on. The friend list (R) always belongs to that account: on Pretendo
@@ -86,31 +94,20 @@ Your notes, first icon in the dock. "Write" for text, "Draw" for pictures with t
 - X on a game > "Notes about it" shows only the notes for that game.
 - While drawing: X eraser, Y undo, START clear, B saves and closes.
 
-CHANGE THE TEXTS OF MIVUU (on a PC)
-3ds/Mivuu/mivuu_textes.py is a small editor (Python 3.8 or newer, its window is in French) for all German, English and French
-texts. It writes 3ds/Mivuu/lang.txt, which Mivuu reads when it starts. Delete that file to get the original texts back.
-
-TEXTUU, THE TEXT EDITOR
-Off at first. To turn it on: "+ New" at the top left > "Textuu". With the tile it is also in the quick menu (START).
-Files: A open, Y new file, X delete (twice), SELECT rename, B back. It starts in 3ds/Mivuu/texts, "Parent folder" leads to the
-rest of the SD card. Only text files (.txt, .ini, .cfg, .json, .md, .lua ...) can be renamed or deleted here.
-In a text: the top screen shows it, the bottom screen is a keyboard in the layout of your language.
-- D-Pad moves the cursor. Hold L + D-Pad: select. Hold R + D-Pad: start / end of line, page up / down.
-- A new line, Y undo, X menu, START save, SELECT keyboard of the 3DS, B back.
-- Shift twice quickly keeps capitals on. "#+=" symbols, "éàç" accents.
-- An orange dot means unsaved changes. If Mivuu is closed from the HOME Menu they go to 3ds/Mivuu/texts/recovery.txt.
-- Files up to 256 KB. Encoding (UTF-8 or Latin-1) and line ends (Windows or Unix) stay as they were.
-
 CARDUU AND PULSUU
-Second icon in the dock, also as widgets (X > "New folder / widget"). Mivuu shows once at the start what would be shared,
-nothing is sent before you join. X on your own card shows Pulsuu.
+Second icon in the dock, also as widgets (X > "New folder / widget"). Mivuu shows once at the start what is shared,
+nothing is sent before that page. You choose the name and whether your country is shown, also later in the settings.
 - Carduu: your player card with Mii, name, country, playtime, achievements and your 3 most played games. While you are
   online you meet up to three other players a day and collect their cards. More hours give the card a different color.
 - In the album: A flips a card, Y reports and removes it, X only removes it. New cards show a question mark at first.
+- A note on your card: flip your own card twice, Y picks a text or drawing from Notuu. Everyone who has your card can
+  see it, changes arrive too. X takes it off. Links, long numbers and swear words are refused, and a note that somebody
+  reports is removed at once.
 - Pulsuu: how many players are online and what is being played on real 3DS consoles right now, as numbers without names.
-- Pick a name that is not your real one. You can hide your country.
-- The server stores your card, the game you last started from Mivuu, when you were last there and whose cards you got.
-  "Leave" deletes all of it, and so do 60 days without a visit.
+- X on your own card shows Pulsuu. Pick a name that is not your real one.
+- The server stores your card and the note on it, the game you last started from Mivuu, when you were last there and whose cards you got.
+  Settings > "Carduu and Pulsuu" > "Delete my data" removes all of it and turns both off. 60 days without a visit
+  also delete it.
 
 GAME CARD
 The blue-violet tile shaped like a game card is the card slot. Insert a card and the game appears there. Take it out and
@@ -190,4 +187,4 @@ news.txt, friends.txt     your own notifications and friends, one line per entry
 steamgriddb-key.txt, discord.txt   secret, never share them
 netlog.txt                log for internet problems, contains no keys
 
-Font: Nunito (SIL Open Font License). TLS: Mbed TLS (Apache 2.0). WebP: libwebp (BSD, see WebP-LICENSE.txt).
+Fonts: Nunito and M PLUS Rounded 1c (SIL Open Font License). TLS: Mbed TLS (Apache 2.0). WebP: libwebp (BSD, see WebP-LICENSE.txt).
