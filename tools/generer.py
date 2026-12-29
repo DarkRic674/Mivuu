@@ -9,7 +9,7 @@ import struct
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARK = "générés par tools/generer.py\n"
 STR = r'"((?:[^"\\]|\\.)*)"'
-PARTS = (("ui_edit", "Textuu"), ("ui_notes", "Notuu"), ("ui_music", "Musique"), ("ui_cloud", "Carduu / Pulsuu"), ("cloud", "Carduu / Pulsuu"), ("juxt", "Juxt"),
+PARTS = (("ui_notes", "Notuu"), ("ui_music", "Musique"), ("ui_cloud", "Carduu / Pulsuu"), ("cloud", "Carduu / Pulsuu"), ("juxt", "Juxt"),
          ("discord", "Discord"), ("update", "Mise à jour"), ("titles", "Accueil"), ("friends", "Amis"))
 
 
@@ -53,15 +53,17 @@ def main():
             where.setdefault(plain(s), part)
     main_c = {plain(s) for s in re.findall(STR, open(os.path.join(ROOT, "source", "main.c"), encoding="utf-8").read())}
     src = open(os.path.join(ROOT, "source", "lang.c"), encoding="utf-8").read()
-    base = [tuple(map(plain, t)) for t in re.findall(r"\{ \{ %s, %s, %s \} \}" % (STR, STR, STR), src)]
-    rows = [("Général" if de in main_c else where.get(de, "Général"), de, en, fr) for de, en, fr in base]
+    base = [tuple(map(plain, t)) for t in re.findall(r"\{ \{ " + ", ".join([STR] * 5) + r" \} \}", src)]
+    rows = [("Général" if de in main_c else where.get(de, "Général"), *t) for t in base for de in t[:1]]
     w = {}
-    for c, n in widths(os.path.join(ROOT, "romfs", "normal.bcfnt")).items():
+    # Comme dans Mivuu : d'abord Nunito, puis la police japonaise
+    fonts = [widths(os.path.join(ROOT, "romfs", f)) for f in ("jp_normal.bcfnt", "normal.bcfnt")]
+    for c, n in sorted({**fonts[0], **fonts[1]}.items()):
         w.setdefault(n, []).append(c)
     path = os.path.join(ROOT, "tools", "mivuu_textes.py")
     s = open(path, encoding="utf-8").read()
     s = s[:s.index(MARK) + len(MARK)]
-    s += "BASE = [  # partie, allemand (sert de clé), anglais, français\n" + "".join("    %r,\n" % (r,) for r in rows) + "]\n"
+    s += "BASE = [  # partie, allemand (sert de clé), anglais, français, espagnol, japonais\n" + "".join("    %r,\n" % (r,) for r in rows) + "]\n"
     s += "WIDTHS = {c: n for n, chars in {\n" + "".join("    %d: %r,\n" % (n, "".join(w[n])) for n in sorted(w)) + "}.items() for c in chars}\n\n"
     s += '\nif __name__ == "__main__":\n    window = tk.Tk()\n    App(window)\n    window.mainloop()\n'
     ast.parse(s)
